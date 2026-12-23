@@ -6,7 +6,7 @@ Copiar para o rootfs AsteroidOS (backup dos originais antes):
   (eglfs_kms + Panfrost + `PAN_MESA_DEBUG=noafbc` +
   `QT_WAYLAND_HARDWARE_INTEGRATION=linux-dmabuf-unstable-v1`).
 - `ai35g-eglfs-kms.json` → `/etc/ai35g-eglfs-kms.json`.
-- `etc-environment` → `/etc/environment` (mantém `PAN_MESA_DEBUG=noafbc`).
+- `etc-environment` → `/etc/environment` (mantém `PAN_MESA_DEBUG=noafbc`; na camada Yocto isso é feito pelo bbappend de `libpam`).
 - `mce-builtin-gconf.values` → `/var/lib/mce/builtin-gconf.values`
   (`ps_enabled=false`, brilho 60, timeout etc.).
 - `journald-ai35g.conf` → `/etc/systemd/journald.conf.d/ai35g.conf`

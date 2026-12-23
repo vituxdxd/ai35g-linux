@@ -31,6 +31,12 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
   hardware e `@vituxdxd`. Página About do Settings mostra **Maintainer
   `@vituxdxd`**, SoC, **Processor 4x ARM Cortex-A53**, **GPU Mali-T820
   (Panfrost)** e Kernel (patches em `yocto/`).
+- **Imagem rootfs limpa:** gerada com Yocto (`bitbake asteroid-image`,
+  2026-12-23): ext4 de 798 MB, 733 pacotes, sem libhybris/bluebinder/
+  android-system, com todo o overlay ai35g (compositor, MCE, About, journald,
+  cenário) na camada. **Ainda não foi bootada no relógio** (aguardando
+  recuperação do ADB); o resultado está em `out/clean-image-20261223/` no
+  host de build.
 
 ## Hardware
 
@@ -60,6 +66,8 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
   dmabuf, About/metadata, qml-asteroid).
 - `rootfs/`: arquivos pequenos de configuração do rootfs (environment do
   compositor, MCE gconf, journald, os-release/machine-info, watchface).
+- `docs/upstream-bugs.md`: detalhamento dos bugs encontrados no Linux 7.4.0
+  e observações para envio upstream.
 
 ## Commits do kernel
 
@@ -151,9 +159,9 @@ com `DATA_INVALID_FAULT` — workaround `PAN_MESA_DEBUG=noafbc`.
   o `adbd` parado de responder (leitura do endpoint retorna `EINVAL`); falta
   supervisão/recovery robusto e root cause no MUSB/FunctionFS. O serviço
   `ai35g-usb-adb` já tem `Restart=always`, mas não cobre todos os casos.
-- Limpeza final do Yocto (camada `meta-ai35g` já sem providers Android/
-  `bluebinder`/serviços hybris), geração e validação de uma imagem rootfs
-  limpa (`bitbake asteroid-image`) e publicação de imagens prontas.
+- Imagem rootfs limpa já gerada (ext4, sem providers Android/bluebinder/
+  serviços hybris, com os patches do About e configurações ai35g); falta
+  bootar/validar no hardware e decidir sobre publicação de imagens prontas.
 
 ## Créditos
 

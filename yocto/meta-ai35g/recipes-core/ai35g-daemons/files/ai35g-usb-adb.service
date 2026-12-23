@@ -1,0 +1,15 @@
+[Unit]
+Description=AI35G ConfigFS USB ADB Gadget
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ai35g-usb-adb.sh
+Restart=always
+RestartSec=2
+OOMScoreAdjust=-1000
+
+[Install]
+WantedBy=multi-user.target
