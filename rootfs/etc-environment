@@ -1,0 +1,7 @@
+#
+# This file is parsed by pam_env module
+#
+# Syntax: simple "KEY=VAL" pairs on separate lines
+#
+HYBRIS_ANDROID_SDK_VERSION=29
+PAN_MESA_DEBUG=noafbc

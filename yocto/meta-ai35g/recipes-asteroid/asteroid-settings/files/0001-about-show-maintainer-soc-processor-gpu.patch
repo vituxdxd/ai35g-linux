@@ -1,0 +1,17 @@
+Upstream-Status: Pending
+
+diff --git a/src/qml/AboutPage.qml b/src/qml/AboutPage.qml
+index 02e8982..fbc59c8 100644
+--- a/src/qml/AboutPage.qml
++++ b/src/qml/AboutPage.qml
+@@ -84,6 +84,10 @@ Flickable {
+                 { label: qsTr("Build ID"), text: DeviceSpecs.buildID },
+                 { label: qsTr("Codename"), text: DeviceSpecs.machineName },
+                 { label: qsTr("Host name"), text: DeviceSpecs.hostname },
++                { label: qsTr("Maintainer"), text: about.maintainer },
++                { label: qsTr("SoC"), text: about.soc },
++                { label: qsTr("Processor"), text: about.cpuModel },
++                { label: qsTr("GPU"), text: about.gpuModel },
+                 { label: qsTr("WLAN MAC"), text: about.wlanMacAddress },
+                 { label: qsTr("IMEI"), text: about.imei },
+                 { label: qsTr("Serial number"), text: about.serial },

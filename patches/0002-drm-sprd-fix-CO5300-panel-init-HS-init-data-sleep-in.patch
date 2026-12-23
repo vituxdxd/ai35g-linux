@@ -1,0 +1,240 @@
+From e30a41a272c38d18ce2ce8c05b5b43183a22d7c2 Mon Sep 17 00:00:00 2001
+From: vituxdxd <vituxdxd@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:41:57 +0000
+Subject: [PATCH 2/9] drm/sprd: fix CO5300 panel init: HS init-data, sleep-in,
+ start order
+
+The CO5300 panel was left showing a uniform white/noisy screen when
+initialised by the 7.4 driver, while U-Boot (splash) and manual DPU
+layer programming from /dev/mem always worked.  The working recipe,
+verified on hardware with debug and AsteroidOS rootfs boots:
+
+- co5300_enable(): first send 0x10 (sleep-in) + 150 ms, then the full
+  init-data with ~15 ms spacing between commands, 0x11 + 150 ms,
+  0x29 + 30 ms and 0x13 (normal display mode on) + 20 ms.
+- Send DCS/generic commands in HS command mode: drop
+  MIPI_DSI_MODE_LPM from the panel mode_flags (the CO5300 accepts the
+  same generic packets in HS; U-Boot uses CMD_MODE_CFG=0 and displays
+  correctly).  LP commands during/after init left the panel white.
+- Start the DSI HS domain (set_work_mode, state_reset, HS clock, wait
+  PLL) at the end of sprd_dsi_encoder_enable(), i.e. before the panel
+  bridge calls co5300_enable(), but do NOT start the DPU there; the
+  first EDPI frame is still triggered by sprd_dpu_flip() from
+  crtc_atomic_flush() after the panel is enabled.
+- Brightness updates use the stock generic [0x51 level] write; with
+  HS command mode runtime mce/systemd-backlight updates no longer
+  corrupt the EDPI stream.
+- Keep the original megacores_pll 0x0b out_sel expression and the
+  earlier escape-clock (div=3), 0xA8/0xAC=0, DPU blend/alpha/layer-clean
+  and DPHY PLL readback/diagnostics.
+
+Verified: fbcon logo + RGB test pattern correct on v47 debug and v47
+rootfs (AsteroidOS 2.2-nightly + systemd + adb); mce dims/turns the
+panel off as designed when no compositor is running; after stopping
+mce and setting brightness 160 the bars pattern is displayed correctly.
+---
+ drivers/gpu/drm/panel/panel-chipone-co5300.c | 64 +++++++++++++++-----
+ drivers/gpu/drm/sprd/megacores_pll.c         | 10 ++-
+ drivers/gpu/drm/sprd/sprd_dsi.c              | 25 ++++++--
+ 3 files changed, 78 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-chipone-co5300.c b/drivers/gpu/drm/panel/panel-chipone-co5300.c
+index 045165713..1cb60c61c 100644
+--- a/drivers/gpu/drm/panel/panel-chipone-co5300.c
++++ b/drivers/gpu/drm/panel/panel-chipone-co5300.c
+@@ -18,6 +18,7 @@
+ #include <drm/drm_modes.h>
+ #include <drm/drm_panel.h>
+ #include <drm/drm_probe_helper.h>
++#include <video/mipi_display.h>
+ 
+ struct co5300_panel {
+ 	struct drm_panel panel;
+@@ -76,42 +77,64 @@ static int co5300_enable(struct drm_panel *panel)
+ {
+ 	struct co5300_panel *ctx = to_co5300(panel);
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+-	int ret;
+ 
+-	dev_info(&ctx->dsi->dev, "enable: sending init-data + 0x11 + 0x29 in LP\n");
++	/*
++	 * Put the CO5300 to sleep first.  On a warm reboot the panel can be
++	 * left in a uniform-white/undefined state that the hardware reset in
++	 * co5300_prepare() does not clear; a 0x10 sleep-in + full init-data
++	 * sequence (sent in HS command mode) restores normal operation
++	 * (verified on hardware: without 0x10 the screen stays white even
++	 * after a full init-data replay).
++	 */
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x10);
++	mipi_dsi_msleep(&dsi_ctx, 150);
+ 
+ 	/* Exact MCS sequence and packet types from stock lcd5300206 init-data */
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xfe, 0x20);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xf4, 0x5a);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xf5, 0x59);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xfe, 0xd0);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x2a, 0x80);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x2b, 0x02);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xfe, 0x90);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x4e, 0x1f);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xfe, 0x00);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x35, 0x00); /* TE on */
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x3a, 0x77); /* RGB888 */
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x53, 0x20); /* BCTRL=1 */
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x51, 0x00);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x63, 0xff);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	/* CASET 22..433 (412 px), PASET 0..501 (502 px) via long write 0x29 */
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x2a, 0x00, 0x16, 0x01, 0xb1);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x2b, 0x00, 0x00, 0x01, 0xf5);
++	mipi_dsi_msleep(&dsi_ctx, 15);
+ 
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x11);
+-	mipi_dsi_msleep(&dsi_ctx, 120);
++	mipi_dsi_msleep(&dsi_ctx, 150);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x29);
++	mipi_dsi_msleep(&dsi_ctx, 30);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0x13); /* normal display mode on */
+ 	mipi_dsi_msleep(&dsi_ctx, 20);
+ 
+-	ret = dsi_ctx.accum_err;
+-	if (ret) {
+-		dev_err(&ctx->dsi->dev, "init-data failed: accum_err=%d\n", ret);
+-		return ret;
+-	}
+-	dev_info(&ctx->dsi->dev, "init-data + 0x11 + 0x29 accepted by host\n");
++	dev_info(&ctx->dsi->dev, "init-data + 0x11 + 0x29 + 0x13 sent (HS), accum_err=%d\n",
++		 dsi_ctx.accum_err);
+ 
+-	if (readback) {
++	if (!dsi_ctx.accum_err && readback) {
+ 		u8 val = 0;
+ 		ssize_t rb;
+ 
+@@ -122,7 +145,7 @@ static int co5300_enable(struct drm_panel *panel)
+ 			 rb, val);
+ 	}
+ 
+-	return 0;
++	return dsi_ctx.accum_err;
+ }
+ 
+ static int co5300_disable(struct drm_panel *panel)
+@@ -171,9 +194,15 @@ static const struct drm_panel_funcs co5300_funcs = {
+ static int co5300_bl_update_status(struct backlight_device *bl)
+ {
+ 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+-	u8 level = backlight_get_brightness(bl);
++	/* Same packet as U-Boot/stock 4.4.83: generic short write [0x51 level]. */
++	u8 payload[2] = {
++		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++		(u8)backlight_get_brightness(bl),
++	};
++	ssize_t ret;
+ 
+-	return mipi_dsi_dcs_set_display_brightness(dsi, level);
++	ret = mipi_dsi_generic_write(dsi, payload, sizeof(payload));
++	return ret < 0 ? ret : 0;
+ }
+ 
+ static const struct backlight_ops co5300_bl_ops = {
+@@ -212,7 +241,14 @@ static int co5300_probe(struct mipi_dsi_device *dsi)
+ 	/* Match exact stock lcd5300206 DPHY settings: 1-lane RGB888 CMD, 409 Mbps */
+ 	dsi->lanes = 1;
+ 	dsi->format = MIPI_DSI_FMT_RGB888;
+-	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET;
++	/*
++	 * No MIPI_DSI_MODE_LPM: all DCS/generic commands (init-data, 0x11,
++	 * 0x29, brightness, reads) are sent in HS command mode, matching the
++	 * U-Boot initialisation (CMD_MODE_CFG=0) and the stock 4.4.83
++	 * brightness path (lp_cmd_enable(false) + generic [0x51 level]).
++	 * The LP path left the CO5300 showing a uniform white screen.
++	 */
++	dsi->mode_flags = MIPI_DSI_MODE_NO_EOT_PACKET;
+ 	dsi->hs_rate = 409000;
+ 	/*
+ 	 * KHZ in this host driver's convention: 409000/8 / 20000 -> 3,
+diff --git a/drivers/gpu/drm/sprd/megacores_pll.c b/drivers/gpu/drm/sprd/megacores_pll.c
+index 154c236fe..1aa0b3ad8 100644
+--- a/drivers/gpu/drm/sprd/megacores_pll.c
++++ b/drivers/gpu/drm/sprd/megacores_pll.c
+@@ -94,8 +94,14 @@ static void dphy_set_pll_reg(struct dphy_pll *pll, struct regmap *regmap)
+ 	reg_val[3] = pll->vco_band | (pll->sdm_en << 1) | (pll->refin << 2);
+ 	reg_val[4] = pll->kint >> 12;
+ 	reg_val[5] = pll->kint >> 4;
+-	/* out_sel: bits 3:0, kint_l: bits 7:4 (4.14/4.4.83) */
+-	reg_val[6] = pll->out_sel | ((pll->kint & 0xf) << 4);
++	/*
++	 * Keep the original 7.4 expression here.  Putting the kint_l nibble
++	 * in bits 7:4 (as 4.14/4.4.83 source suggests, 0x62) makes the panel
++	 * show a white/noisy screen on this hardware, while 0x02 works
++	 * reliably (verified v39 vs v40).  The DPHY PLL locks in both cases;
++	 * the exact meaning of 0x0b[7:4] on this DPHY revision is unresolved.
++	 */
++	reg_val[6] = pll->out_sel | ((pll->kint << 4) & 0xf);
+ 	reg_val[7] = 1 << 4;
+ 	reg_val[8] = pll->det_delay;
+ 
+diff --git a/drivers/gpu/drm/sprd/sprd_dsi.c b/drivers/gpu/drm/sprd/sprd_dsi.c
+index 9eebd42d0..7c915f062 100644
+--- a/drivers/gpu/drm/sprd/sprd_dsi.c
++++ b/drivers/gpu/drm/sprd/sprd_dsi.c
+@@ -938,14 +938,17 @@ static void sprd_dsi_encoder_enable(struct drm_encoder *encoder)
+ 	sprd_dphy_dump_regs(ctx, "after-dphy-init");
+ 
+ 	/*
+-	 * Do NOT run state_reset()/HS clock/sprd_dpu_run() here: with
+-	 * drm_panel_bridge, co5300_enable() (panel init-data in LP) runs
+-	 * *after* this encoder enable callback.  The start sequence is
+-	 * deferred to sprd_dsi_start() from sprd_crtc_atomic_flush(), after
+-	 * the panel bridge has initialized the panel and planes are set up.
++	 * Enable HS (state_reset + HS clock) before the panel bridge calls
++	 * co5300_enable(): the CO5300 init-data must be sent in HS command
++	 * mode (U-Boot sends the same generic packets in HS, CMD_MODE_CFG=0;
++	 * sending them in LP leaves the panel in a white/undefined state).
++	 * Do NOT start the DPU here: the first EDPI frame is triggered by
++	 * sprd_dpu_flip() from sprd_crtc_atomic_flush(), after the panel
++	 * bridge has enabled the panel and the planes are configured.
+ 	 */
+ 	ctx->enabled = true;
+ 	ctx->started = false;
++	sprd_dsi_start(ctx);
+ }
+ 
+ static void sprd_dsi_encoder_disable(struct drm_encoder *encoder)
+@@ -1135,6 +1138,18 @@ static ssize_t sprd_dsi_host_transfer(struct mipi_dsi_host *host,
+ 	const u8 *tx_buf = msg->tx_buf;
+ 	u32 lp_val = (msg->flags & MIPI_DSI_MSG_USE_LPM) ? CMD_MODE_LP_CMD_MASK : 0;
+ 
++	/*
++	 * Runtime brightness writes (mce/systemd-backlight) arrive while the
++	 * DPU is streaming EDPI pixels.  Sending a command in LP mode in the
++	 * middle of the pixel stream corrupts the CO5300 display state (white
++	 * screen), the same way init-data does when sent with the DPU already
++	 * running.  Once sprd_dsi_start() has enabled HS, send 0x51 in HS like
++	 * the stock 4.4.83 driver (lp_cmd_enable(false) + generic [0x51 level]).
++	 */
++	if (dsi->ctx.started && tx_buf && msg->tx_len >= 2 &&
++	    tx_buf[0] == MIPI_DCS_SET_DISPLAY_BRIGHTNESS)
++		lp_val = 0;
++
+ 	dsi_reg_up(&dsi->ctx, CMD_MODE_CFG, CMD_MODE_LP_CMD_MASK, lp_val);
+ 
+ 	if (msg->rx_buf && msg->rx_len) {
+-- 
+2.43.0
+

@@ -1,0 +1,416 @@
+From d0d922a4311cf0e09fa91bd67738c3f1bbbd42c1 Mon Sep 17 00:00:00 2001
+From: ai35g <ai35g@local>
+Date: Wed, 23 Dec 2026 15:01:52 +0000
+Subject: [PATCH 7/9] power: supply: add minimal SC2721 FGU battery driver for
+ ai35g
+
+The SC2721 fuel gauge is not supported by the mainline sc27xx driver
+(missing MFD cell, nvmem calibration and battery tables). Add a minimal
+voltage/OCV based battery power_supply so MCE reports a real battery
+percentage instead of -1%: enable the FGU module + RTC clock, read the
+FGU voltage/OCV registers, convert with the vendor default calibration
+(ADC 2752/2374 -> mV) and map through the vendor OCV table extracted
+from the stock DTB. Adds the sc2721-fgu MFD cell and DT node.
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts |   5 +
+ arch/arm64/configs/ai35g.config            |   1 +
+ drivers/mfd/sprd-sc27xx-spi.c              |   1 +
+ drivers/power/supply/Kconfig               |  10 +
+ drivers/power/supply/Makefile              |   1 +
+ drivers/power/supply/sc2721_battery.c      | 314 +++++++++++++++++++++
+ 6 files changed, 332 insertions(+)
+ create mode 100644 drivers/power/supply/sc2721_battery.c
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index 10c5db3f6..19b9d0c70 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -211,6 +211,11 @@ pmic_eic: gpio-controller@280 {
+ 		interrupt-controller;
+ 		#interrupt-cells = <2>;
+ 	};
++
++	fgu@a00 {
++		compatible = "sprd,sc2721-fgu";
++		reg = <0xa00>;
++	};
+ };
+ 
+ / {
+diff --git a/arch/arm64/configs/ai35g.config b/arch/arm64/configs/ai35g.config
+index e523e0db3..291d2b69f 100644
+--- a/arch/arm64/configs/ai35g.config
++++ b/arch/arm64/configs/ai35g.config
+@@ -112,3 +112,4 @@ CONFIG_LOGO=y
+ CONFIG_LOGO_LINUX_CLUT224=y
+ # CONFIG_FB_SIMPLE is not set
+ CONFIG_USB_SPRD_DMA=y
++CONFIG_BATTERY_SC2721=y
+diff --git a/drivers/mfd/sprd-sc27xx-spi.c b/drivers/mfd/sprd-sc27xx-spi.c
+index d63756e57..b894b4ca4 100644
+--- a/drivers/mfd/sprd-sc27xx-spi.c
++++ b/drivers/mfd/sprd-sc27xx-spi.c
+@@ -66,6 +66,7 @@ static const struct mfd_cell sc2721_devices[] = {
+ 	MFD_CELL_NAME("sc2721-regulator"),
+ 	MFD_CELL_OF("sc2721-rtc", NULL, NULL, 0, 0, "sprd,sc2721-rtc"),
+ 	MFD_CELL_OF("sc2721-vibrator", NULL, NULL, 0, 0, "sprd,sc2721-vibrator"),
++	MFD_CELL_OF("sc2721-fgu", NULL, NULL, 0, 0, "sprd,sc2721-fgu"),
+ };
+ 
+ static const struct mfd_cell sc2730_devices[] = {
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index ee7dc5f26..927d80411 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1052,6 +1052,16 @@ config FUEL_GAUGE_SC27XX
+ 	  Say Y here to enable support for fuel gauge with SC27XX
+ 	  PMIC chips.
+ 
++config BATTERY_SC2721
++	tristate "Spreadtrum SC2721 FGU minimal battery driver"
++	depends on MFD_SC27XX_PMIC || COMPILE_TEST
++	help
++	  Minimal voltage based battery reporting for the SC2721 PMIC
++	  used on the Microwear ULTRA Ai 3 5G (ai35g). Reads the FGU
++	  voltage/OCV registers and maps them to a capacity percentage
++	  through the vendor OCV table, allowing MCE to report a real
++	  battery level instead of -1%.
++
+ config FUEL_GAUGE_STC3117
+        tristate "STMicroelectronics STC3117 fuel gauge driver"
+        depends on CRC8
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index f3c0d1006..d39740873 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -120,6 +120,7 @@ obj-$(CONFIG_CHARGER_CROS_USBPD)	+= cros_usbpd-charger.o
+ obj-$(CONFIG_CHARGER_CROS_PCHG)	+= cros_peripheral_charger.o
+ obj-$(CONFIG_CHARGER_SC2731)	+= sc2731_charger.o
+ obj-$(CONFIG_FUEL_GAUGE_SC27XX)	+= sc27xx_fuel_gauge.o
++obj-$(CONFIG_BATTERY_SC2721)	+= sc2721_battery.o
+ obj-$(CONFIG_FUEL_GAUGE_STC3117)       += stc3117_fuel_gauge.o
+ obj-$(CONFIG_CHARGER_UCS1002)	+= ucs1002_power.o
+ obj-$(CONFIG_CHARGER_BD71828)	+= bd71828-power.o
+diff --git a/drivers/power/supply/sc2721_battery.c b/drivers/power/supply/sc2721_battery.c
+new file mode 100644
+index 000000000..500d1c367
+--- /dev/null
++++ b/drivers/power/supply/sc2721_battery.c
+@@ -0,0 +1,314 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Minimal battery reporting for the Spreadtrum SC2721 PMIC fuel gauge (FGU).
++ *
++ * The mainline sc27xx_fuel_gauge driver only supports the sc2731/sc2730
++ * variants and depends on nvmem calibration / battery tables that are not
++ * populated in the mainline DT for the ai35g (SC9832E + SC2721).  This
++ * driver keeps the FGU enabled and derives a capacity percentage from the
++ * FGU open-circuit voltage using the OCV table extracted from the vendor
++ * device tree (battery/ocv-tab-vol and battery/ocv-tab-cap).
++ *
++ * Voltage conversion uses the vendor default calibration (FGU ADC reading
++ * is already in millivolts with the defaults: 1000mV == 1000 ADC counts).
++ */
++
++#include <linux/delay.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
++
++/* PMIC global control registers (SC2721) */
++#define SC2721_MODULE_EN0	0xc08
++#define SC2721_FGU_EN		BIT(7)
++#define SC2721_RTC_CLK_EN0	0xc10
++#define SC2721_FGU_RTC_EN	BIT(6)
++
++/* FGU registers, relative to the FGU base address (0xa00 on SC2721) */
++#define SC2721_FGU_VOLT_VAL	0x20
++#define SC2721_FGU_OCV_VAL	0x24
++
++#define SC2721_FGU_POLL_MS	10000
++#define SC2721_FGU_TABLE_LEN	21
++
++/*
++ * Vendor default FGU calibration (fgu_nv_4200mv = 2752, fgu_nv_3600mv =
++ * 2374): the raw FGU ADC is not millivolts.  The vendor two-point formula
++ * is mv = (adc + vol_offset) * 1000 / vol_1000mv_adc.
++ */
++#define SC2721_FGU_VOL_OFFSET		-106
++#define SC2721_FGU_VOL_1000MV_ADC	630
++
++/* OCV table from the vendor DTB (battery/ocv-tab-vol, /ocv-tab-cap). */
++static const int sc2721_ocv_mv[SC2721_FGU_TABLE_LEN] = {
++	4359, 4270, 4211, 4156, 4104, 4056, 4006,
++	3968, 3928, 3879, 3844, 3821, 3803,
++	3789, 3778, 3763, 3745, 3720, 3691,
++	3679, 3400,
++};
++
++static const int sc2721_ocv_cap[SC2721_FGU_TABLE_LEN] = {
++	100, 95, 90, 85, 80, 75, 70,
++	65, 60, 55, 50, 45, 40,
++	35, 30, 25, 20, 15, 10,
++	5, 0,
++};
++
++struct sc2721_battery {
++	struct device *dev;
++	struct regmap *regmap;
++	u32 base;
++	struct power_supply *psy;
++	struct delayed_work work;
++	struct mutex lock;
++	int voltage_mv;
++	int capacity;
++};
++
++static int sc2721_battery_mv_to_cap(int mv)
++{
++	int i;
++
++	if (mv >= sc2721_ocv_mv[0])
++		return sc2721_ocv_cap[0];
++	if (mv <= sc2721_ocv_mv[SC2721_FGU_TABLE_LEN - 1])
++		return sc2721_ocv_cap[SC2721_FGU_TABLE_LEN - 1];
++
++	for (i = 1; i < SC2721_FGU_TABLE_LEN; i++) {
++		int dv, dc;
++
++		if (mv < sc2721_ocv_mv[i])
++			continue;
++
++		dv = sc2721_ocv_mv[i - 1] - sc2721_ocv_mv[i];
++		dc = sc2721_ocv_cap[i - 1] - sc2721_ocv_cap[i];
++		if (!dv)
++			return sc2721_ocv_cap[i - 1];
++
++		return sc2721_ocv_cap[i] +
++		       DIV_ROUND_CLOSEST((mv - sc2721_ocv_mv[i]) * dc, dv);
++	}
++
++	return 0;
++}
++
++static int sc2721_fgu_adc_to_mv(unsigned int adc)
++{
++	adc &= 0xfff;
++	return ((int)adc + SC2721_FGU_VOL_OFFSET) * 1000 /
++	       SC2721_FGU_VOL_1000MV_ADC;
++}
++
++/*
++ * The FGU voltage register is updated continuously while the FGU is
++ * enabled.  Read it twice until stable, like the vendor driver does, and
++ * prefer the OCV register (IR-compensated) when it holds a sane value.
++ */
++static int sc2721_battery_read_mv(struct sc2721_battery *b, int *mv)
++{
++	unsigned int prev = 0, val = 0, ocv = 0;
++	int mv_val, mv_ocv;
++	int i, ret;
++
++	for (i = 0; i < 5; i++) {
++		ret = regmap_read(b->regmap, b->base + SC2721_FGU_VOLT_VAL, &val);
++		if (ret)
++			return ret;
++		if (i && val == prev)
++			break;
++		prev = val;
++		usleep_range(2000, 3000);
++	}
++
++	mv_val = sc2721_fgu_adc_to_mv(val);
++	if (mv_val < 2500 || mv_val > 4700)
++		return -ERANGE;
++
++	ret = regmap_read(b->regmap, b->base + SC2721_FGU_OCV_VAL, &ocv);
++	if (!ret) {
++		mv_ocv = sc2721_fgu_adc_to_mv(ocv);
++		if (mv_ocv >= 2500 && mv_ocv <= 4700)
++			mv_val = mv_ocv;
++	}
++
++	*mv = mv_val;
++	return 0;
++}
++
++static void sc2721_battery_update(struct sc2721_battery *b)
++{
++	int mv, cap, ret;
++
++	mutex_lock(&b->lock);
++	ret = sc2721_battery_read_mv(b, &mv);
++	if (!ret) {
++		cap = sc2721_battery_mv_to_cap(mv);
++		if (cap != b->capacity || mv != b->voltage_mv) {
++			b->capacity = cap;
++			b->voltage_mv = mv;
++			dev_dbg(b->dev, "voltage=%dmV capacity=%d%%\n", mv, cap);
++			if (b->psy)
++				power_supply_changed(b->psy);
++		}
++	}
++	mutex_unlock(&b->lock);
++}
++
++static void sc2721_battery_work(struct work_struct *work)
++{
++	struct sc2721_battery *b = container_of(to_delayed_work(work),
++						struct sc2721_battery, work);
++
++	sc2721_battery_update(b);
++	schedule_delayed_work(&b->work, msecs_to_jiffies(SC2721_FGU_POLL_MS));
++}
++
++static void sc2721_battery_cancel_work(void *data)
++{
++	struct sc2721_battery *b = data;
++
++	cancel_delayed_work_sync(&b->work);
++}
++
++static enum power_supply_property sc2721_battery_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++};
++
++static int sc2721_battery_get_property(struct power_supply *psy,
++				       enum power_supply_property psp,
++				       union power_supply_propval *val)
++{
++	struct sc2721_battery *b = power_supply_get_drvdata(psy);
++	int ret = 0;
++
++	mutex_lock(&b->lock);
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		val->intval = b->voltage_mv * 1000;
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		val->intval = b->capacity;
++		break;
++	case POWER_SUPPLY_PROP_HEALTH:
++		val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		break;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LIPO;
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++	mutex_unlock(&b->lock);
++
++	return ret;
++}
++
++static const struct power_supply_desc sc2721_battery_desc = {
++	.name		= "sc2721-battery",
++	.type		= POWER_SUPPLY_TYPE_BATTERY,
++	.properties	= sc2721_battery_props,
++	.num_properties	= ARRAY_SIZE(sc2721_battery_props),
++	.get_property	= sc2721_battery_get_property,
++};
++
++static int sc2721_battery_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct power_supply_config cfg = {};
++	struct sc2721_battery *b;
++	unsigned int val = 0;
++	int ret;
++
++	b = devm_kzalloc(dev, sizeof(*b), GFP_KERNEL);
++	if (!b)
++		return -ENOMEM;
++
++	b->dev = dev;
++	b->base = 0xa00;
++	b->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!b->regmap)
++		return dev_err_probe(dev, -ENODEV, "no parent regmap\n");
++
++	device_property_read_u32(dev, "reg", &b->base);
++	mutex_init(&b->lock);
++	INIT_DELAYED_WORK(&b->work, sc2721_battery_work);
++
++	/* Enable FGU module and its RTC clock (SC2721 clock register). */
++	ret = regmap_update_bits(b->regmap, SC2721_MODULE_EN0,
++				 SC2721_FGU_EN, SC2721_FGU_EN);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to enable FGU module\n");
++
++	ret = regmap_update_bits(b->regmap, SC2721_RTC_CLK_EN0,
++				 SC2721_FGU_RTC_EN, SC2721_FGU_RTC_EN);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to enable FGU clock\n");
++
++	msleep(200);
++
++	ret = regmap_read(b->regmap, b->base + SC2721_FGU_VOLT_VAL, &val);
++	if (ret) {
++		dev_warn(dev, "FGU voltage read failed: %d\n", ret);
++	} else {
++		unsigned int ocv = 0;
++
++		regmap_read(b->regmap, b->base + SC2721_FGU_OCV_VAL, &ocv);
++		dev_info(dev, "FGU raw voltage=0x%x ocv=0x%x -> %dmV/%dmV\n",
++			 val, ocv,
++			 sc2721_fgu_adc_to_mv(val),
++			 sc2721_fgu_adc_to_mv(ocv));
++	}
++
++	cfg.drv_data = b;
++	b->psy = devm_power_supply_register(dev, &sc2721_battery_desc, &cfg);
++	if (IS_ERR(b->psy))
++		return dev_err_probe(dev, PTR_ERR(b->psy),
++				     "failed to register battery\n");
++
++	ret = devm_add_action_or_reset(dev, sc2721_battery_cancel_work, b);
++	if (ret)
++		return ret;
++
++	sc2721_battery_update(b);
++	schedule_delayed_work(&b->work, msecs_to_jiffies(SC2721_FGU_POLL_MS));
++
++	dev_info(dev, "SC2721 FGU battery registered: %dmV, %d%%\n",
++		 b->voltage_mv, b->capacity);
++	return 0;
++}
++
++static const struct of_device_id sc2721_battery_of_match[] = {
++	{ .compatible = "sprd,sc2721-fgu" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sc2721_battery_of_match);
++
++static struct platform_driver sc2721_battery_driver = {
++	.probe = sc2721_battery_probe,
++	.driver = {
++		.name = "sc2721-battery",
++		.of_match_table = sc2721_battery_of_match,
++	},
++};
++module_platform_driver(sc2721_battery_driver);
++
++MODULE_DESCRIPTION("SC2721 FGU voltage based battery driver (ai35g)");
++MODULE_LICENSE("GPL");
+-- 
+2.43.0
+
