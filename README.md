@@ -25,7 +25,9 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
 - **Energia:** driver mínimo de bateria FGU SC2721 (capacidade por OCV) e
   leitura de status do charger (habilitado pelo bootloader).
 - **MCE:** `proximity/ps_enabled=false` (sem sensor de proximidade),
-  brilho/DIM, wake por power e toque (emulação por longpress/swipe).
+  brilho/DIM, wake por power e toque (emulação por longpress/swipe; o
+  double-tap real depende de reverter o patch de emulação do MCE e validar
+  com o touch Hynitron).
 - **Rootfs:** 3 plugins `qml-asteroid` atualizados (corrige o swipe-back da
   borda), journald limitado, `/etc/os-release` e `/etc/machine-info` com
   hardware e `@vituxdxd`. Página About do Settings mostra **Maintainer
@@ -34,9 +36,14 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
 - **Imagem rootfs limpa:** gerada com Yocto (`bitbake asteroid-image`,
   2026-12-23): ext4 de 798 MB, 733 pacotes, sem libhybris/bluebinder/
   android-system, com todo o overlay ai35g (compositor, MCE, About, journald,
-  cenário) na camada. **Ainda não foi bootada no relógio** (aguardando
-  recuperação do ADB); o resultado está em `out/clean-image-20261223/` no
-  host de build.
+  cenário) na camada. **Bootada e validada no relógio** em 2026-12-23 (About
+  com metadata, swipe-back, brilho 60, bateria 82%/Charging, data/hora
+  ajustadas); o rootfs antigo ficou preservado em `media/0/asteroidos-work.ext4`.
+  Detalhes e hash em `docs/clean-image-2026-12-23.md`.
+- **USB ADB:** o driver `sprd_musbhsdma` ganhou parada síncrona do canal DMA
+  antes de completar/liberar requests (corrige escrita DMA após free que
+  corrompia memória do kernel e derrubava o `adbd`); o serviço
+  `ai35g-usb-adb` tem `Restart=always` e `OOMScoreAdjust=-1000`.
 
 ## Hardware
 
@@ -53,7 +60,7 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
 
 ## Conteúdo do repositório
 
-- `patches/`: 9 commits do kernel (`git format-patch c912c0c96..HEAD`)
+- `patches/`: 10 commits do kernel (`git format-patch c912c0c96..HEAD`)
   aplicáveis sobre Linux 7.4.0 mainline.
 - `scripts/`: `pack_k74.py` (empacota kernel + initramfs + DTB SPRD + AVB),
   `shim.S` (shim de boot), `ai35g-sprddtb.rs` (converte DTB cru para o formato
@@ -68,6 +75,10 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
   compositor, MCE gconf, journald, os-release/machine-info, watchface).
 - `docs/upstream-bugs.md`: detalhamento dos bugs encontrados no Linux 7.4.0
   e observações para envio upstream.
+- `docs/clean-image-2026-12-23.md`: build, hashes e validação da imagem rootfs
+  limpa gerada pelo Yocto.
+- `docs/screenshots/`: capturas da página About (metadata) e do retorno por
+  swipe-back no rootfs limpo.
 
 ## Commits do kernel
 
@@ -80,6 +91,7 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
 7. `power: supply: add minimal SC2721 FGU battery driver for ai35g`
 8. `input: touchscreen: ai35g_hyn_ts: ignore malformed frames without releasing slots`
 9. `power: supply: sc2721_battery: report charger status`
+10. `usb: musb: sprd: synchronously stop DMA channel before request completion`
 
 Para aplicar sobre um Linux 7.4.0 limpo:
 
@@ -155,13 +167,22 @@ com `DATA_INVALID_FAULT` — workaround `PAN_MESA_DEBUG=noafbc`.
 - Charger/FGU completos (coulomb counter/calibração de fábrica, tensões de
   charge por perfil de bateria); hoje há OCV mínimo + status de charger.
 - Double-tap wake verdadeiro (hoje o wake é por power ou longpress/swipe).
-- Estabilidade do USB ADB: o gadget `18d1:d002` pode continuar enumerado com
-  o `adbd` parado de responder (leitura do endpoint retorna `EINVAL`); falta
-  supervisão/recovery robusto e root cause no MUSB/FunctionFS. O serviço
-  `ai35g-usb-adb` já tem `Restart=always`, mas não cobre todos os casos.
-- Imagem rootfs limpa já gerada (ext4, sem providers Android/bluebinder/
-  serviços hybris, com os patches do About e configurações ai35g); falta
-  bootar/validar no hardware e decidir sobre publicação de imagens prontas.
+- USB ADB: a corrupção de memória causada por DMA após liberação do request
+  foi corrigida em `sprd_musbhsdma` (commit 10). Um reset USB bruto disparado
+  pelo host (`USBDEVFS_RESET`) ainda deixa o transporte ADB offline até
+  reiniciar o aparelho; reiniciar o serviço `ai35g-usb-adb` e a operação
+  normal funcionaram nos testes. Vale acompanhar a estabilidade em uso longo
+  e, se necessário, tratar o reset de barramento no UDC/MUSB.
+- Double-tap wake real ainda pendente (o MCE do AsteroidOS substitui o
+  double-tap upstream por emulação via longpress; o patch pode ser revertido
+  para teste com o touch Hynitron).
+- Teclas volume/function: o aparelho tem apenas Power + coroa; o DT stock
+  lista GPIOs do AP EIC (F9/F11), mas não foram confirmados fisicamente.
+- Data/hora: o RTC do SC2721 foi ajustado via `date`/`hwclock -w`; no primeiro
+  boot do rootfs limpo o `swclock-offset-boot.service` falhou por ausência do
+  arquivo de offset (esperado; validar no próximo ciclo de shutdown/boot).
+- `wpa_supplicant.service` falha (Wi-Fi/BT WCN Marlin2 ainda sem driver).
+- Publicação de imagens prontas (boot/rootfs) em Releases ainda não feita.
 
 ## Créditos
 

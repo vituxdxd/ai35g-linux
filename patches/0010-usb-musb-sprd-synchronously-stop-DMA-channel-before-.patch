@@ -1,0 +1,233 @@
+From ebafe9a9cd7ffa894485e5cd45d4f8b64021bffe Mon Sep 17 00:00:00 2001
+From: ai35g <ai35g@local>
+Date: Wed, 23 Dec 2026 17:12:06 +0000
+Subject: [PATCH 10/10] usb: musb: sprd: synchronously stop DMA channel before
+ request completion
+
+The SPRD DMA_V3 gadget driver cleared CHN_CLR/CHN_CFG and immediately
+returned from channel_abort(), letting musb_g_giveback()/unmap and the
+gadget free or reuse the request buffer while the channel could still
+write an incoming packet. This was observed as 8 bytes of an ADB CNXN
+header landing in a reused kernel allocation (cached thread-stack
+vm_area pages) and crashing adbd in memcg_charge_kernel_stack().
+
+- add sprd_dma_channel_stop(): program CHN_CLR, wait for CHN_EN to
+  clear (up to 5 ms), then clear the LLIST pointers, CHN_CFG,
+  CHN_PAUSE and pending channel interrupt bits;
+- use it from channel_abort() and channel_release();
+- if a channel is still enabled at completion, stop it before
+  musb_g_giveback() can unmap/free the request buffer;
+- if the pre-programming CHN_EN wait times out, stop the channel and
+  refuse to start a new transfer on top of the old one;
+- only process LLIST completion interrupts for channels that are BUSY.
+---
+ drivers/usb/musb/sprd_musbhsdma.c | 136 ++++++++++++++++++++++--------
+ 1 file changed, 101 insertions(+), 35 deletions(-)
+
+diff --git a/drivers/usb/musb/sprd_musbhsdma.c b/drivers/usb/musb/sprd_musbhsdma.c
+index 93724a440..763cee249 100644
+--- a/drivers/usb/musb/sprd_musbhsdma.c
++++ b/drivers/usb/musb/sprd_musbhsdma.c
+@@ -48,6 +48,91 @@ static int sprd_dma_is_compatible(struct dma_channel *channel, u16 maxpacket,
+ 	return 1;
+ }
+ 
++static void sprd_dma_clear_intr(struct sprd_musb_dma_controller *ctrl, u8 bch)
++{
++	u32 intr = musb_readl(ctrl->base, MUSB_DMA_CHN_INTR(bch));
++
++	musb_writel(ctrl->base, MUSB_DMA_CHN_INTR(bch),
++		    intr | CHN_FRAG_INT_CLR | CHN_BLK_INT_CLR |
++		    CHN_LLIST_INT_CLR | CHN_START_INT_CLR |
++		    CHN_USBRX_LAST_INT_CLR);
++}
++
++static int sprd_dma_wait_disable(struct sprd_musb_dma_controller *ctrl, u8 bch,
++				 unsigned int timeout_us)
++{
++	unsigned int i;
++
++	for (i = 0; i < timeout_us; i++) {
++		if (!(musb_readl(ctrl->base, MUSB_DMA_CHN_CFG(bch)) & CHN_EN))
++			return 0;
++		udelay(1);
++	}
++	return -ETIMEDOUT;
++}
++
++/*
++ * Synchronously stop the DMA channel before the caller can complete/unmap
++ * or reuse the USB request buffer.  A channel left running after the
++ * request is freed can write later USB packets into reused kernel memory.
++ */
++static int sprd_dma_channel_stop(struct sprd_musb_dma_channel *ch,
++				 bool clear_ep_dma)
++{
++	struct sprd_musb_dma_controller *ctrl = ch->controller;
++	struct musb *musb = ctrl->musb;
++	void __iomem *mbase = ctrl->base;
++	void __iomem *epio = musb->endpoints[ch->ep_num].regs;
++	u8 bch = ch->channel_num;
++	bool enabled = musb_readl(mbase, MUSB_DMA_CHN_CFG(bch)) & CHN_EN;
++	u32 pause;
++	u16 csr;
++	int ret = 0;
++
++	musb_ep_select(musb->mregs, ch->ep_num);
++
++	if (clear_ep_dma) {
++		if (ch->transmit) {
++			csr = musb_readw(epio, MUSB_TXCSR);
++			csr &= ~(MUSB_TXCSR_AUTOSET | MUSB_TXCSR_DMAENAB);
++			musb_writew(epio, MUSB_TXCSR, csr);
++			csr &= ~MUSB_TXCSR_DMAMODE;
++			musb_writew(epio, MUSB_TXCSR, csr);
++		} else {
++			csr = musb_readw(epio, MUSB_RXCSR);
++			csr &= ~(MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_DMAENAB |
++				 MUSB_RXCSR_DMAMODE);
++			musb_writew(epio, MUSB_RXCSR, csr);
++		}
++	}
++
++	if (!enabled) {
++		sprd_dma_clear_intr(ctrl, bch);
++		return 0;
++	}
++
++	pause = musb_readl(mbase, MUSB_DMA_CHN_PAUSE(bch));
++	pause |= CHN_CLR;
++	musb_writel(mbase, MUSB_DMA_CHN_PAUSE(bch), pause);
++
++	ret = sprd_dma_wait_disable(ctrl, bch, 5000);
++	if (ret) {
++		dev_warn_ratelimited(musb->controller,
++			"dma-stop-timeout bch=%u %s cfg=0x%x pause=0x%x\n",
++			bch, ch->transmit ? "TX" : "RX",
++			musb_readl(mbase, MUSB_DMA_CHN_CFG(bch)),
++			musb_readl(mbase, MUSB_DMA_CHN_PAUSE(bch)));
++	}
++
++	musb_writel(mbase, MUSB_DMA_CHN_LLIST_PTR(bch), 0);
++	musb_writel(mbase, MUSB_DMA_CHN_ADDR(bch), 0);
++	musb_writel(mbase, MUSB_DMA_CHN_CFG(bch), 0);
++	sprd_dma_clear_intr(ctrl, bch);
++	musb_writel(mbase, MUSB_DMA_CHN_PAUSE(bch), 0);
++
++	return ret;
++}
++
+ static struct dma_channel *sprd_dma_channel_allocate(struct dma_controller *c,
+ 						     struct musb_hw_ep *hw_ep,
+ 						     u8 transmit)
+@@ -117,8 +202,10 @@ static void sprd_dma_channel_release(struct dma_channel *channel)
+ 
+ 	ch = channel->private_data;
+ 	ctrl = ch->controller;
+-	if (channel->status == MUSB_DMA_STATUS_BUSY)
++	if (channel->status == MUSB_DMA_STATUS_BUSY) {
++		sprd_dma_channel_stop(ch, true);
+ 		channel->status = MUSB_DMA_STATUS_FREE;
++	}
+ 
+ 	ctrl->used_channels &= ~BIT(ch->channel_num);
+ 	channel->private_data = NULL;
+@@ -180,13 +267,15 @@ static int sprd_dma_channel_program_req(struct dma_channel *channel,
+ 			break;
+ 		udelay(1);
+ 	}
+-	if (wait_us > 0) {
++	if (wait_us >= 500) {
+ 		static unsigned int wait_warn;
+ 		if (++wait_warn <= 10)
+ 			dev_warn(musb->controller,
+ 				 "dma-cfg-wait bch=%u %s waited=%dus cfg=0x%x\n",
+ 				 bch, ch->transmit ? "TX" : "RX", wait_us,
+ 				 musb_readl(mbase, MUSB_DMA_CHN_CFG(bch)));
++		if (sprd_dma_channel_stop(ch, false))
++			return 0;
+ 	}
+ 
+ 	if (ch->transmit) {
+@@ -310,46 +399,16 @@ static int sprd_dma_channel_program(struct dma_channel *channel, u16 packet_sz,
+ static int sprd_dma_channel_abort(struct dma_channel *channel)
+ {
+ 	struct sprd_musb_dma_channel *ch;
+-	struct sprd_musb_dma_controller *ctrl;
+-	struct musb *musb;
+-	void __iomem *mbase, *epio;
+-	u8 bch;
+-	u16 csr;
+-	u32 pause;
+ 
+ 	if (!channel || !channel->private_data)
+ 		return 0;
+ 
+ 	ch = channel->private_data;
+-	ctrl = ch->controller;
+-	musb = ctrl->musb;
+-	mbase = ctrl->base;
+-	bch = ch->channel_num;
+ 
+ 	if (channel->status == MUSB_DMA_STATUS_BUSY ||
+ 	    channel->status == MUSB_DMA_STATUS_CORE_ABORT) {
+-		pause = musb_readl(mbase, MUSB_DMA_CHN_PAUSE(bch));
+-		pause |= CHN_CLR;
+-		musb_writel(mbase, MUSB_DMA_CHN_PAUSE(bch), pause);
+-
+-		epio = musb->endpoints[ch->ep_num].regs;
+-		if (ch->transmit) {
+-			csr = musb_readw(epio, MUSB_TXCSR);
+-			csr &= ~(MUSB_TXCSR_AUTOSET | MUSB_TXCSR_DMAENAB);
+-			musb_writew(epio, MUSB_TXCSR, csr);
+-			csr &= ~MUSB_TXCSR_DMAMODE;
+-			musb_writew(epio, MUSB_TXCSR, csr);
+-		} else {
+-			csr = musb_readw(epio, MUSB_RXCSR);
+-			csr &= ~(MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_DMAENAB |
+-				 MUSB_RXCSR_DMAMODE);
+-			musb_writew(epio, MUSB_RXCSR, csr);
+-		}
+-
+-		musb_writel(mbase, MUSB_DMA_CHN_LLIST_PTR(bch), 0);
+-		musb_writel(mbase, MUSB_DMA_CHN_ADDR(bch), 0);
+-		musb_writel(mbase, MUSB_DMA_CHN_CFG(bch), 0);
+-		musb_writel(mbase, MUSB_DMA_CHN_PAUSE(bch), 0);
++		if (sprd_dma_channel_stop(ch, true))
++			return -EBUSY;
+ 		channel->status = MUSB_DMA_STATUS_FREE;
+ 	}
+ 
+@@ -363,6 +422,7 @@ static void sprd_dma_complete_req(struct musb *musb,
+ 	struct musb_ep *musb_ep = is_tx ?
+ 		&musb->endpoints[epnum].ep_in :
+ 		&musb->endpoints[epnum].ep_out;
++	struct sprd_musb_dma_controller *ctrl = ch->controller;
+ 	struct musb_request *mreq = next_request(musb_ep);
+ 	struct usb_request *request;
+ 	u32 chunk_actual;
+@@ -390,6 +450,10 @@ static void sprd_dma_complete_req(struct musb *musb,
+ 	done = (request->actual >= request->length) ||
+ 	       (!is_tx && chunk_actual < ch->cur_len);
+ 
++	/* Do not free/unmap the request while the channel can still write it */
++	if (musb_readl(ctrl->base, MUSB_DMA_CHN_CFG(ch->channel_num)) & CHN_EN)
++		sprd_dma_channel_stop(ch, false);
++
+ 	if (done)
+ 		musb_g_giveback(musb_ep, request, 0);
+ 
+@@ -459,7 +523,9 @@ irqreturn_t sprd_dma_interrupt(struct musb *musb, u32 int_hsdma)
+ 
+ 			raw_len = is_tx ? 0 :
+ 				  musb_readl(mbase, MUSB_DMA_CHN_LEN(bch));
+-			sprd_dma_complete_req(musb, ch, epnum, is_tx, raw_len);
++			if (ch->channel.status == MUSB_DMA_STATUS_BUSY)
++				sprd_dma_complete_req(musb, ch, epnum, is_tx,
++						      raw_len);
+ 		}
+ 	}
+ 
+-- 
+2.43.0
+

@@ -1,8 +1,8 @@
 From d0d922a4311cf0e09fa91bd67738c3f1bbbd42c1 Mon Sep 17 00:00:00 2001
 From: ai35g <ai35g@local>
 Date: Wed, 23 Dec 2026 15:01:52 +0000
-Subject: [PATCH 7/9] power: supply: add minimal SC2721 FGU battery driver for
- ai35g
+Subject: [PATCH 07/10] power: supply: add minimal SC2721 FGU battery driver
+ for ai35g
 
 The SC2721 fuel gauge is not supported by the mainline sc27xx driver
 (missing MFD cell, nvmem calibration and battery tables). Add a minimal

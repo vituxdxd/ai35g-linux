@@ -1,7 +1,7 @@
 From f2abd28b0043810c53572d8b76c792c9a4c3f1fa Mon Sep 17 00:00:00 2001
 From: ai35g <ai35g@local>
 Date: Wed, 23 Dec 2026 15:18:58 +0000
-Subject: [PATCH 9/9] power: supply: sc2721_battery: report charger status
+Subject: [PATCH 09/10] power: supply: sc2721_battery: report charger status
 
 Read the SC2721 charger status register (0xec8, CHGR_ON bit 3) and
 report POWER_SUPPLY_STATUS_CHARGING/DISCHARGING instead of UNKNOWN.

@@ -1,7 +1,7 @@
 From 046225a7e491dda9f6b344e41ca0a9e79c719bd4 Mon Sep 17 00:00:00 2001
 From: ai35g <ai35g@local>
 Date: Wed, 23 Dec 2026 05:43:39 +0000
-Subject: [PATCH 5/9] ai35g: add rotary encoder crown input
+Subject: [PATCH 05/10] ai35g: add rotary encoder crown input
 
 Add rotary@0 (rotary-encoder on ap_gpio 78/92, REL_X relative) so the
 Rust ai35g-crownd bridge can forward crown detents as REL_WHEEL.  Enable

@@ -27,5 +27,5 @@ bitbake qml-asteroid asteroid-settings
 ```
 
 A imagem rootfs limpa foi gerada com `bitbake asteroid-image` (ext4,
-2026-12-23, 733 pacotes, sem libhybris/bluebinder/android-system), mas ainda
-não foi bootada/validada no relógio; a validação no hardware está pendente.
+2026-12-23, 733 pacotes, sem libhybris/bluebinder/android-system) e bootada
+no relógio; detalhes/hashes em `../docs/clean-image-2026-12-23.md`.

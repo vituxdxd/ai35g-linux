@@ -1,7 +1,7 @@
 From ba28a8289041d16572971178359a75d5533abfc7 Mon Sep 17 00:00:00 2001
 From: ai35g <ai35g@local>
 Date: Wed, 23 Dec 2026 15:01:52 +0000
-Subject: [PATCH 6/9] usb: musb: sprd: drop IRQ debug counters
+Subject: [PATCH 06/10] usb: musb: sprd: drop IRQ debug counters
 
 ---
  drivers/usb/musb/musb_sprd.c | 12 +-----------
