@@ -106,3 +106,23 @@ sync && reboot
 O initramfs monta `asteroidos.ext4`; se em 120 s o ADB não aparecer o
 watchdog leva ao TWRP, de onde se pode inverter o `mv` para voltar ao rootfs
 anterior.
+
+## Primeiro boot / assistente inicial
+
+Um rootfs novo não tem o dconf do usuário `ceres`, então o
+`asteroid-launcher` mostra o assistente inicial do AsteroidOS (Language →
+Time Zone → Time → Date) e só grava
+`/org/asteroidos/launcher/firstRunDone=true` ao concluir. Para pular o
+assistente em testes, com o sistema em execução e `ceres` com sessão ativa:
+
+```sh
+su -s /bin/sh ceres -c 'XDG_RUNTIME_DIR=/run/user/1000 \
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+  dconf write /org/asteroidos/launcher/firstRunDone true'
+su -s /bin/sh ceres -c 'XDG_RUNTIME_DIR=/run/user/1000 \
+  systemctl --user restart asteroid-launcher.service'
+```
+
+(O arquivo de dconf do rootfs de desenvolvimento anterior também está em
+`/home/ceres/.config/dconf/user`; a chave acima é a única necessária para
+evitar o assistente.)
