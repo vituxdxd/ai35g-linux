@@ -113,13 +113,28 @@ fn main() {
     };
     eprintln!("[vtouch] device created; FIFO {}", path);
     thread::sleep(Duration::from_millis(300));
-    let fifo = File::open(&path).expect("open fifo");
-    let mut reader = BufReader::new(fifo);
+    let mut reader: Option<BufReader<File>> = None;
     let mut line = String::new();
     let mut down_state = false;
     loop {
+        if reader.is_none() {
+            match File::open(&path) {
+                Ok(fifo) => reader = Some(BufReader::new(fifo)),
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+            }
+        }
         line.clear();
-        if reader.read_line(&mut line).is_err() { break; }
+        let n = reader.as_mut().unwrap().read_line(&mut line).unwrap_or(0);
+        if n == 0 {
+            // FIFO writer closed (or read error): wait for a new writer
+            // instead of spinning on EOF.
+            reader = None;
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         let cmd = line.trim();
         if cmd.is_empty() { continue; }
         let p: Vec<&str> = cmd.split_whitespace().collect();

@@ -290,14 +290,14 @@ index 0000000..0f86d39
 +SRC_URI += "file://0001-about-show-maintainer-soc-processor-gpu.patch"
 diff --git a/meta-ai35g/recipes-asteroid/asteroid-settings/files/0001-about-show-maintainer-soc-processor-gpu.patch b/meta-ai35g/recipes-asteroid/asteroid-settings/files/0001-about-show-maintainer-soc-processor-gpu.patch
 new file mode 100644
-index 0000000..f0989b7
+index 0000000..ac68038
 --- /dev/null
 +++ b/meta-ai35g/recipes-asteroid/asteroid-settings/files/0001-about-show-maintainer-soc-processor-gpu.patch
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,27 @@
 +Upstream-Status: Pending
 +
 +diff --git a/src/qml/AboutPage.qml b/src/qml/AboutPage.qml
-+index 02e8982..fbc59c8 100644
++index 02e8982..e8a62d5 100644
 +--- a/src/qml/AboutPage.qml
 ++++ b/src/qml/AboutPage.qml
 +@@ -84,6 +84,10 @@ Flickable {
@@ -311,16 +311,26 @@ index 0000000..f0989b7
 +                 { label: qsTr("WLAN MAC"), text: about.wlanMacAddress },
 +                 { label: qsTr("IMEI"), text: about.imei },
 +                 { label: qsTr("Serial number"), text: about.serial },
++@@ -121,6 +125,9 @@ Flickable {
++                 }
++                 Label {
++                     text: modelData.text
+++                    width: parent.width * 0.9
+++                    wrapMode: Text.Wrap
+++                    horizontalAlignment: Text.AlignHCenter
++                     anchors.horizontalCenter: parent.horizontalCenter
++                 }
++             }
 diff --git a/meta-ai35g/recipes-asteroid/qml-asteroid/files/0001-about-add-maintainer-cpu-gpu-imei.patch b/meta-ai35g/recipes-asteroid/qml-asteroid/files/0001-about-add-maintainer-cpu-gpu-imei.patch
 new file mode 100644
-index 0000000..ade5ef1
+index 0000000..bf48f48
 --- /dev/null
 +++ b/meta-ai35g/recipes-asteroid/qml-asteroid/files/0001-about-add-maintainer-cpu-gpu-imei.patch
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,161 @@
 +Upstream-Status: Pending
 +
 +diff --git a/src/settings/src/aboutsettings.cpp b/src/settings/src/aboutsettings.cpp
-+index facac1f..a9a14a5 100644
++index facac1f..fe07123 100644
 +--- a/src/settings/src/aboutsettings.cpp
 ++++ b/src/settings/src/aboutsettings.cpp
 +@@ -42,6 +42,10 @@ void AboutSettings::ensureOsRelease()
@@ -334,7 +344,7 @@ index 0000000..ade5ef1
 +     }
 + }
 + 
-+@@ -85,3 +89,109 @@ QString AboutSettings::serial()
++@@ -85,3 +89,108 @@ QString AboutSettings::serial()
 +     }
 +     return QString();
 + }
@@ -373,9 +383,8 @@ index 0000000..ade5ef1
 ++
 ++    QFile f("/proc/cpuinfo");
 ++    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-++        QTextStream in(&f);
-++        while (!in.atEnd()) {
-++            const QString line = in.readLine();
+++        const QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
+++        for (const QString &line : lines) {
 ++            if (line.startsWith("processor"))
 ++                ++cores;
 ++            else if (line.startsWith("CPU implementer"))
@@ -423,9 +432,9 @@ index 0000000..ade5ef1
 ++            continue;
 ++
 ++        QString driver, compatible;
-++        QTextStream in(&f);
-++        while (!in.atEnd()) {
-++            const QString line = in.readLine().trimmed();
+++        const QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
+++        for (const QString &raw : lines) {
+++            const QString line = raw.trimmed();
 ++            if (line.startsWith("DRIVER="))
 ++                driver = line.mid(7);
 ++            else if (line.startsWith("OF_COMPATIBLE_0="))

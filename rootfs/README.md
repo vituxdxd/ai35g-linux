@@ -17,4 +17,6 @@ Copiar para o rootfs AsteroidOS (backup dos originais antes):
   (clamp do índice de cor para bateria desconhecida).
 
 Os plugins `qml-asteroid` atualizados (que corrigem o swipe da borda para
-voltar) são pacotes do build Yocto; veja `yocto/`.
+voltar) e o app `asteroid-settings` com a página About (Maintainer/SoC/CPU/GPU)
+são pacotes do build Yocto; veja `yocto/`. O overlay de desenvolvimento também
+tem os binários instalados em `out/rootfs-overlay-2026-12-23/` no host.
