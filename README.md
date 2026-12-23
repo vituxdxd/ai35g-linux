@@ -25,9 +25,11 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
 - **Energia:** driver mínimo de bateria FGU SC2721 (capacidade por OCV) e
   leitura de status do charger (habilitado pelo bootloader).
 - **MCE:** `proximity/ps_enabled=false` (sem sensor de proximidade),
-  brilho/DIM, wake por power e toque (emulação por longpress/swipe; o
-  double-tap real depende de reverter o patch de emulação do MCE e validar
-  com o touch Hynitron).
+  brilho/DIM, wake por power e **double-tap real**: o patch de emulação por
+  longpress do AsteroidOS foi removido da camada e o estado de double-tap
+  upstream foi restaurado (patch `0009` exporta o helper de atividade usado
+  pelo patch de tilt-to-wake). Verificado com `vtouch`: toque único com tela
+  apagada não acende; dois toques geram `gesture(260)` e religam a tela.
 - **Rootfs:** 3 plugins `qml-asteroid` atualizados (corrige o swipe-back da
   borda), journald limitado, `/etc/os-release` e `/etc/machine-info` com
   hardware e `@vituxdxd`. Página About do Settings mostra **Maintainer
@@ -173,14 +175,16 @@ com `DATA_INVALID_FAULT` — workaround `PAN_MESA_DEBUG=noafbc`.
   reiniciar o aparelho; reiniciar o serviço `ai35g-usb-adb` e a operação
   normal funcionaram nos testes. Vale acompanhar a estabilidade em uso longo
   e, se necessário, tratar o reset de barramento no UDC/MUSB.
-- Double-tap wake real ainda pendente (o MCE do AsteroidOS substitui o
-  double-tap upstream por emulação via longpress; o patch pode ser revertido
-  para teste com o touch Hynitron).
+- Double-tap wake real habilitado e verificado via `vtouch` (toque único não
+  acorda, dois toques acordam); ainda vale o usuário confirmar com o dedo no
+  touch Hynitron.
 - Teclas volume/function: o aparelho tem apenas Power + coroa; o DT stock
   lista GPIOs do AP EIC (F9/F11), mas não foram confirmados fisicamente.
-- Data/hora: o RTC do SC2721 foi ajustado via `date`/`hwclock -w`; no primeiro
-  boot do rootfs limpo o `swclock-offset-boot.service` falhou por ausência do
-  arquivo de offset (esperado; validar no próximo ciclo de shutdown/boot).
+- Data/hora: RTC do SC2721 ajustado em UTC (`hwclock -u -w`) com
+  `/var/cache/swclock-offset/offset-storage=0`; após reboot validado que
+  sistema, RTC e `swclock-offset-boot` permanecem corretos. No primeiro boot
+  do rootfs limpo o serviço de boot falha por ausência do offset (esperado,
+  antes do primeiro shutdown).
 - `wpa_supplicant.service` falha (Wi-Fi/BT WCN Marlin2 ainda sem driver).
 - Publicação de imagens prontas (boot/rootfs) em Releases ainda não feita.
 
