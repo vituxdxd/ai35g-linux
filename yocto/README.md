@@ -1,14 +1,22 @@
 # Yocto — camada meta-ai35g / patches
 
 - `meta-smartwatch/meta-smartwatch-ai35g.patch`: diff combinado da camada
-  `meta-ai35g` sobre o upstream `db797c5` (máquina mainline sem hybris,
-  Mesa/Panfrost, `mesa.bbappend` com `-Dlegacy-wayland=bind-wayland-display`,
-  About metadata em qml-asteroid/asteroid-settings, serial USB lido do
-  cmdline em vez de fixo).
+  `meta-ai35g` sobre o upstream `db797c5`:
+  - máquina mainline sem hybris (sem `android-system-image`/`bluebinder`/
+    `sensorfw-hybris`/módulos vendor; mantém `android-tools-adbd`);
+  - Mesa/Panfrost (`mesa.bbappend` com `-android`/`panfrost libclc` e
+    `-Dlegacy-wayland=bind-wayland-display`);
+  - `ai35g-daemons` só com propd/powerd/crownd/usb-adb;
+  - ambiente do compositor (`10-platform.conf` eglfs_kms/noafbc/dmabuf,
+    `/etc/ai35g-eglfs-kms.json`, `20-device.conf` sem hybris);
+  - defaults do MCE (proximity off, brilho 60, sem ALS, dim 15s);
+  - limite do journald; `/etc/machine-info` e campos de `/etc/os-release`;
+  - patches da página About (qml-asteroid/asteroid-settings) e clamp de cor
+    do watchface.
 - `meta-asteroid/recipes-qt/qt6/qtwayland_%.bbappend`: `DEPENDS += " libdrm virtual/egl"`
   para compilar o plugin `linux-dmabuf-unstable-v1` do QtWayland.
-- `meta-ai35g/recipes-asteroid/...`: bbappends/patches de About (também
-  incluídos na série do meta-smartwatch).
+- `meta-ai35g/...`: cópia descompactada dos arquivos alterados/adicionados
+  na camada (útil para revisão).
 
 Build (na árvore Yocto do AsteroidOS, como `builder`):
 
@@ -18,5 +26,6 @@ bitbake qtwayland
 bitbake qml-asteroid asteroid-settings
 ```
 
-Os binários resultantes (ipk/sysroots-components) foram copiados manualmente
-para o rootfs em desenvolvimento; ainda falta gerar uma imagem limpa completa.
+Os binários resultantes (ipk/sysroots-components) são instalados no rootfs
+em desenvolvimento; a imagem limpa completa (`bitbake asteroid-image`) ainda
+precisa ser gerada e validada no relógio.
