@@ -15,10 +15,10 @@ index 0000000..537d578
 +LAYERSERIES_COMPAT_ai35g-hybris-layer = "wrynose"
 diff --git a/meta-ai35g/conf/machine/ai35g.conf b/meta-ai35g/conf/machine/ai35g.conf
 new file mode 100644
-index 0000000..426ec48
+index 0000000..d20562f
 --- /dev/null
 +++ b/meta-ai35g/conf/machine/ai35g.conf
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,44 @@
 +#@TYPE: Machine
 +#@NAME: Microwear ULTRA Ai 3 5G (UNISOC SL8541E / SC9832E)
 +#@DESCRIPTION: Pure 64-bit aarch64 (ARMv8-A Cortex-A53 + CRC + Crypto) AsteroidOS 2.2-nightly adaptation for Microwear ULTRA Ai 3 5G
@@ -51,6 +51,8 @@ index 0000000..426ec48
 +# an AVB-signed boot image; Yocto builds the rootfs only.
 +KERNEL_IMAGETYPE = "Image"
 +PREFERRED_PROVIDER_virtual/kernel = "linux-dummy"
++# Clean mainline rootfs also produces the ext4 image used on p38.
++IMAGE_FSTYPES += "ext4"
 +
 +PREFERRED_PROVIDER_android-tools-conf = "android-tools-conf-configfs"
 +
@@ -759,20 +761,22 @@ index 0000000..9268475
 +WantedBy=multi-user.target
 diff --git a/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-usb-adb.service b/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-usb-adb.service
 new file mode 100644
-index 0000000..7e54923
+index 0000000..74d8b35
 --- /dev/null
 +++ b/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-usb-adb.service
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,15 @@
 +[Unit]
 +Description=AI35G ConfigFS USB ADB Gadget
 +DefaultDependencies=no
 +After=local-fs.target systemd-udevd.service
++StartLimitIntervalSec=0
 +
 +[Service]
 +Type=simple
 +ExecStart=/usr/bin/ai35g-usb-adb.sh
 +Restart=always
 +RestartSec=2
++OOMScoreAdjust=-1000
 +
 +[Install]
 +WantedBy=multi-user.target
@@ -1965,6 +1969,17 @@ index 0000000..51ecb35
 +ExecStartPre=
 +ExecStartPost=
 +ExecStopPost=
+diff --git a/meta-ai35g/recipes-extended/pam/libpam_%.bbappend b/meta-ai35g/recipes-extended/pam/libpam_%.bbappend
+new file mode 100644
+index 0000000..4c57d9c
+--- /dev/null
++++ b/meta-ai35g/recipes-extended/pam/libpam_%.bbappend
+@@ -0,0 +1,5 @@
++# The T820 AFBC workaround must also reach Qt apps/boosters, not only the
++# compositor (which gets it from 10-platform.conf).
++do_install:append:ai35g() {
++    echo "PAN_MESA_DEBUG=noafbc" >> ${D}${sysconfdir}/environment
++}
 diff --git a/meta-ai35g/recipes-graphics/mesa/mesa.bbappend b/meta-ai35g/recipes-graphics/mesa/mesa.bbappend
 new file mode 100644
 index 0000000..c272714
@@ -2096,18 +2111,20 @@ index 0000000..e47b442
 +RDEPENDS:pulseaudio-server:append:ai35g = " pulseaudio-module-alsa-card pulseaudio-module-alsa-sink pulseaudio-module-alsa-source pulseaudio-module-udev-detect alsa-utils"
 diff --git a/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend b/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend
 new file mode 100644
-index 0000000..07759d6
+index 0000000..1c29850
 --- /dev/null
 +++ b/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,16 @@
 +# ai35g defaults: no proximity sensor, sane brightness/dim, no ALS so the
 +# display can always be woken by MCE from userspace.
 +do_install:append:ai35g() {
-+    cat >> ${D}${localstatedir}/lib/mce/builtin-gconf.values <<'EOF2'
++    f=${D}${localstatedir}/lib/mce/builtin-gconf.values
++    sed -i 's#^/system/osso/dsm/display/display_brightness=.*#/system/osso/dsm/display/display_brightness=60#' "$f"
++    echo >> "$f"
++    cat >> "$f" <<'EOF2'
 +/system/osso/dsm/display/als_enabled=false
 +/system/osso/dsm/display/color_profile=hardcoded
 +/system/osso/dsm/display/display_dim_timeout=15
-+/system/osso/dsm/display/display_brightness=60
 +/system/osso/dsm/display/display_brightness_lpm=5
 +/system/osso/dsm/display/max_display_brightness_levels=100
 +/system/osso/dsm/display/wrist_sensor_available=0

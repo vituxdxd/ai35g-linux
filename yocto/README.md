@@ -26,6 +26,6 @@ bitbake qtwayland
 bitbake qml-asteroid asteroid-settings
 ```
 
-Os binários resultantes (ipk/sysroots-components) são instalados no rootfs
-em desenvolvimento; a imagem limpa completa (`bitbake asteroid-image`) ainda
-precisa ser gerada e validada no relógio.
+A imagem rootfs limpa foi gerada com `bitbake asteroid-image` (ext4,
+2026-12-23, 733 pacotes, sem libhybris/bluebinder/android-system), mas ainda
+não foi bootada/validada no relógio; a validação no hardware está pendente.
