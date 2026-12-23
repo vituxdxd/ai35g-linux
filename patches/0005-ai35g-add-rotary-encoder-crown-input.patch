@@ -1,0 +1,34 @@
+From 046225a7e491dda9f6b344e41ca0a9e79c719bd4 Mon Sep 17 00:00:00 2001
+From: ai35g <ai35g@local>
+Date: Wed, 23 Dec 2026 05:43:39 +0000
+Subject: [PATCH 5/9] ai35g: add rotary encoder crown input
+
+Add rotary@0 (rotary-encoder on ap_gpio 78/92, REL_X relative) so the
+Rust ai35g-crownd bridge can forward crown detents as REL_WHEEL.  Enable
+CONFIG_INPUT_UINPUT and CONFIG_INPUT_GPIO_ROTARY_ENCODER (generated
+.config; uinput is also required by ai35g-crownd).
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index 16da34dfa..10c5db3f6 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -214,6 +214,13 @@ pmic_eic: gpio-controller@280 {
+ };
+ 
+ / {
++	rotary@0 {
++		compatible = "rotary-encoder";
++		gpios = <&ap_gpio 78 0>, <&ap_gpio 92 0>;
++		linux,axis = <0>;
++		rotary-encoder,relative-axis;
++	};
++
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
+ 
+-- 
+2.43.0
+

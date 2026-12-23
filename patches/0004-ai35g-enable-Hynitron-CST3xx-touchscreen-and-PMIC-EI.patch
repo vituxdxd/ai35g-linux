@@ -1,0 +1,361 @@
+From 1e7644896e99f5079e8bff8c3c85470b28d48485 Mon Sep 17 00:00:00 2001
+From: ai35g <ai35g@local>
+Date: Wed, 23 Dec 2026 05:25:43 +0000
+Subject: [PATCH 4/9] ai35g: enable Hynitron CST3xx touchscreen and PMIC EIC
+ power key
+
+- Add ai35g Hynitron CST3xx/CST9217 I2C multitouch driver (hynitron,hyn_ts):
+  28-byte frame at 0xD000, 0xAB marker, ACK 0xD0 0x00 0xAB, up to 5
+  slots, standard MT + BTN_TOUCH reporting.  No KEY_WAKEUP/KEY_SLEEP:
+  MCE otherwise treats the touchscreen as a power key and emulates
+  long-press/double-tap gestures.
+- DT: touchscreen@5a on i2c3 (irq 144 ap_gpio falling, reset 145
+  active-low, 412x502, 5 slots), PMIC EIC gpio-controller@280 under
+  sc2721_pmic and gpio-keys with KEY_POWER on EIC gpio 1.
+- gpio-pmic-eic-sprd: match sprd,sc2721-eic as well (same IP as sc2731).
+- Enable CONFIG_TOUCHSCREEN_AI35G_HYN_TS and CONFIG_GPIO_PMIC_EIC_SPRD.
+
+Verified on the watch: hyn_ts probe (IRQ 27), touch swipes drive the
+AsteroidOS launcher, gpio-keys power key wakes the display via MCE.
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts |  40 ++++
+ drivers/gpio/gpio-pmic-eic-sprd.c          |   1 +
+ drivers/input/touchscreen/Kconfig          |   9 +
+ drivers/input/touchscreen/Makefile         |   1 +
+ drivers/input/touchscreen/ai35g_hyn_ts.c   | 221 +++++++++++++++++++++
+ 5 files changed, 272 insertions(+)
+ create mode 100644 drivers/input/touchscreen/ai35g_hyn_ts.c
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index f38a055dd..16da34dfa 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -7,6 +7,8 @@
+ /dts-v1/;
+ 
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/linux-event-codes.h>
++#include <dt-bindings/interrupt-controller/irq.h>
+ #include "sc9832e.dtsi"
+ 
+ / {
+@@ -177,6 +179,17 @@ &i2c2 {
+ 
+ &i2c3 {
+ 	status = "okay";
++
++	touchscreen@5a {
++		compatible = "hynitron,hyn_ts";
++		reg = <0x5a>;
++		interrupt-parent = <&ap_gpio>;
++		interrupts = <144 IRQ_TYPE_EDGE_FALLING>;
++		reset-gpios = <&ap_gpio 145 GPIO_ACTIVE_LOW>;
++		touchscreen-size-x = <412>;
++		touchscreen-size-y = <502>;
++		hynitron,max-touch-number = <5>;
++	};
+ };
+ 
+ &ap_gpio {
+@@ -187,6 +200,33 @@ &adi_bus {
+ 	status = "okay";
+ };
+ 
++&sc2721_pmic {
++	pmic_eic: gpio-controller@280 {
++		compatible = "sprd,sc2721-eic";
++		reg = <0x280>;
++		interrupt-parent = <&sc2721_pmic>;
++		interrupts = <4 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++};
++
++/ {
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		key-power {
++			label = "Power Key";
++			linux,code = <KEY_POWER>;
++			gpios = <&pmic_eic 1 GPIO_ACTIVE_LOW>;
++			debounce-interval = <50>;
++			wakeup-source;
++		};
++	};
++};
++
+ / {
+ 	display-subsystem {
+ 		compatible = "sprd,display-subsystem";
+diff --git a/drivers/gpio/gpio-pmic-eic-sprd.c b/drivers/gpio/gpio-pmic-eic-sprd.c
+index e8b9ce5cd..efe73f8ea 100644
+--- a/drivers/gpio/gpio-pmic-eic-sprd.c
++++ b/drivers/gpio/gpio-pmic-eic-sprd.c
+@@ -363,6 +363,7 @@ static int sprd_pmic_eic_probe(struct platform_device *pdev)
+ 
+ static const struct of_device_id sprd_pmic_eic_of_match[] = {
+ 	{ .compatible = "sprd,sc2731-eic" },
++	{ .compatible = "sprd,sc2721-eic" },
+ 	{ /* end of list */ }
+ };
+ MODULE_DEVICE_TABLE(of, sprd_pmic_eic_of_match);
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 9b9ae8ac3..e8944cf6a 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -1415,3 +1415,12 @@ config TOUCHSCREEN_HIMAX_HX83112B
+ 	  module will be called himax_hx83112b.
+ 
+ endif
++
++config TOUCHSCREEN_AI35G_HYN_TS
++	tristate "Hynitron CST9217 touchscreen (Microwear ULTRA Ai 3 5G)"
++	depends on I2C
++	help
++	  Say Y here if you have the Hynitron CST3xx/CST9217 touchscreen
++	  used on the Microwear ULTRA Ai 3 5G (SC9832E).
++
++
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+index bfd9de833..eb84d0bd1 100644
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -119,3 +119,4 @@ obj-$(CONFIG_TOUCHSCREEN_IQS5XX)	+= iqs5xx.o
+ obj-$(CONFIG_TOUCHSCREEN_IQS7211)	+= iqs7211.o
+ obj-$(CONFIG_TOUCHSCREEN_ZINITIX)	+= zinitix.o
+ obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
++obj-$(CONFIG_TOUCHSCREEN_AI35G_HYN_TS)	+= ai35g_hyn_ts.o
+diff --git a/drivers/input/touchscreen/ai35g_hyn_ts.c b/drivers/input/touchscreen/ai35g_hyn_ts.c
+new file mode 100644
+index 000000000..de09826ac
+--- /dev/null
++++ b/drivers/input/touchscreen/ai35g_hyn_ts.c
+@@ -0,0 +1,221 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Hynitron CST3xx/CST9217 I2C multitouch driver for Microwear ULTRA Ai 3 5G.
++ * Protocol follows the mainline CST3xx driver: 28-byte frame at reg 0xD000,
++ * buf[6] == 0xAB marker, ACK 0xD0 0x00 0xAB, contacts at 0,7,12,17,22 with
++ * sw == 3 meaning touch-down.
++ */
++#include <linux/module.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/interrupt.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/property.h>
++#include <linux/slab.h>
++#include <linux/of.h>
++#include <linux/device.h>
++
++#define HYN_MAX_TOUCHES 5
++
++struct hyn_ts_data {
++	struct i2c_client *client;
++	struct input_dev *input;
++	struct gpio_desc *reset;
++	u32 max_x;
++	u32 max_y;
++	u32 max_touches;
++};
++
++static int hyn_i2c_read_reg(struct i2c_client *client, u16 reg, u8 *buf, int len)
++{
++	u8 cmd[2] = { (u8)(reg >> 8), (u8)(reg & 0xff) };
++	struct i2c_msg msgs[2] = {
++		{ .addr = client->addr, .flags = 0, .len = 2, .buf = cmd },
++		{ .addr = client->addr, .flags = I2C_M_RD, .len = len, .buf = buf },
++	};
++	int ret = i2c_transfer(client->adapter, msgs, 2);
++	return (ret == 2) ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int hyn_i2c_write(struct i2c_client *client, const u8 *buf, int len)
++{
++	struct i2c_msg msg = { .addr = client->addr, .flags = 0, .len = len, .buf = (u8 *)buf };
++	int ret = i2c_transfer(client->adapter, &msg, 1);
++	return (ret == 1) ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static void hyn_reset_hw(struct hyn_ts_data *ts)
++{
++	if (!ts->reset)
++		return;
++	gpiod_set_value_cansleep(ts->reset, 1); /* assert (active low) */
++	msleep(20);
++	gpiod_set_value_cansleep(ts->reset, 0); /* release */
++	msleep(60);
++}
++
++static irqreturn_t hyn_ts_irq_thread(int irq, void *dev_id)
++{
++	struct hyn_ts_data *ts = dev_id;
++	u8 buf[28] = { 0 };
++	u8 ack[3] = { 0xd0, 0x00, 0xab };
++	unsigned long active_slots = 0;
++	unsigned int cnt, end_byte, idx = 0, i;
++	int down_cnt = 0;
++
++	if (hyn_i2c_read_reg(ts->client, 0xd000, buf, sizeof(buf)) < 0)
++		return IRQ_HANDLED;
++	if (buf[6] != 0xab || buf[0] == 0xab)
++		goto out_ack;
++
++	hyn_i2c_write(ts->client, ack, 3);
++
++	cnt = buf[5] & 0x7f;
++	if (cnt > ts->max_touches)
++		cnt = ts->max_touches;
++	if (cnt > 1) {
++		end_byte = cnt * 5 + 2;
++		if (end_byte >= sizeof(buf) || buf[end_byte] != 0xab)
++			goto out_sync;
++	}
++
++	for (i = 0; i < cnt; i++) {
++		u8 *p = &buf[idx];
++		u8 id = (p[0] >> 4) & 0x0f;
++		u8 sw = (p[0] & 0x0f) >> 1;
++		u16 x = ((u16)p[1] << 4) | ((p[3] >> 4) & 0x0f);
++		u16 y = ((u16)p[2] << 4) | (p[3] & 0x0f);
++		u8 w = p[4] >> 3;
++
++		idx += 5;
++		if (i == 0)
++			idx += 2;
++
++		if (id >= ts->max_touches)
++			continue;
++		if (sw == 3) {
++			if (x > ts->max_x)
++				x = ts->max_x;
++			if (y > ts->max_y)
++				y = ts->max_y;
++			input_mt_slot(ts->input, id);
++			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
++			input_report_abs(ts->input, ABS_MT_POSITION_X, x);
++			input_report_abs(ts->input, ABS_MT_POSITION_Y, y);
++			input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, w);
++			__set_bit(id, &active_slots);
++			down_cnt++;
++		}
++	}
++
++out_sync:
++	for (i = 0; i < ts->max_touches; i++) {
++		if (!test_bit(i, &active_slots)) {
++			input_mt_slot(ts->input, i);
++			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
++		}
++	}
++	input_mt_report_pointer_emulation(ts->input, true);
++	input_report_key(ts->input, BTN_TOUCH, down_cnt > 0);
++	input_sync(ts->input);
++	return IRQ_HANDLED;
++
++out_ack:
++	hyn_i2c_write(ts->client, ack, 3);
++	return IRQ_HANDLED;
++}
++
++static int hyn_ts_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct hyn_ts_data *ts;
++	int ret;
++
++	ts = devm_kzalloc_obj(dev, *ts);
++	if (!ts)
++		return -ENOMEM;
++	ts->client = client;
++	i2c_set_clientdata(client, ts);
++
++	ts->max_x = 412;
++	ts->max_y = 502;
++	device_property_read_u32(dev, "touchscreen-size-x", &ts->max_x);
++	device_property_read_u32(dev, "touchscreen-size-y", &ts->max_y);
++	ts->max_touches = HYN_MAX_TOUCHES;
++	device_property_read_u32(dev, "hynitron,max-touch-number", &ts->max_touches);
++	if (ts->max_touches > HYN_MAX_TOUCHES)
++		ts->max_touches = HYN_MAX_TOUCHES;
++	if (!ts->max_touches)
++		ts->max_touches = HYN_MAX_TOUCHES;
++
++	ts->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ts->reset))
++		return dev_err_probe(dev, PTR_ERR(ts->reset), "failed to get reset gpio\n");
++	if (ts->reset)
++		hyn_reset_hw(ts);
++
++	if (client->irq <= 0)
++		return dev_err_probe(dev, -EINVAL, "no irq\n");
++
++	ts->input = devm_input_allocate_device(dev);
++	if (!ts->input)
++		return -ENOMEM;
++	ts->input->name = "hyn_ts";
++	ts->input->phys = "input/ts";
++	ts->input->id.bustype = BUS_I2C;
++	ts->input->dev.parent = dev;
++
++	__set_bit(EV_KEY, ts->input->evbit);
++	__set_bit(EV_ABS, ts->input->evbit);
++	__set_bit(BTN_TOUCH, ts->input->keybit);
++	__set_bit(INPUT_PROP_DIRECT, ts->input->propbit);
++
++	input_set_abs_params(ts->input, ABS_X, 0, ts->max_x, 0, 0);
++	input_set_abs_params(ts->input, ABS_Y, 0, ts->max_y, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, ts->max_x, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->max_y, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
++	ret = input_mt_init_slots(ts->input, ts->max_touches, INPUT_MT_DIRECT);
++	if (ret)
++		return ret;
++	ret = input_register_device(ts->input);
++	if (ret)
++		return ret;
++
++	ret = devm_request_threaded_irq(dev, client->irq, NULL, hyn_ts_irq_thread,
++					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
++					"hyn_ts", ts);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "hyn_ts CST3xx initialized (%ux%u, %u slots, irq=%d)\n",
++		 ts->max_x, ts->max_y, ts->max_touches, client->irq);
++	return 0;
++}
++
++static const struct i2c_device_id hyn_ts_id[] = {
++	{ "hyn_ts", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, hyn_ts_id);
++
++static const struct of_device_id hyn_ts_of_match[] = {
++	{ .compatible = "hynitron,hyn_ts" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, hyn_ts_of_match);
++
++static struct i2c_driver hyn_ts_driver = {
++	.driver = {
++		.name = "hyn_ts",
++		.of_match_table = hyn_ts_of_match,
++	},
++	.probe = hyn_ts_probe,
++	.id_table = hyn_ts_id,
++};
++module_i2c_driver(hyn_ts_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Hynitron CST3xx/CST9217 I2C Touchscreen Driver (ai35g)");
+-- 
+2.43.0
+

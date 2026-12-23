@@ -1,0 +1,65 @@
+From a998ca3570eb67e6efe0307ace7a2272eb6734a8 Mon Sep 17 00:00:00 2001
+From: ai35g <ai35g@local>
+Date: Wed, 23 Dec 2026 15:05:40 +0000
+Subject: [PATCH 8/9] input: touchscreen: ai35g_hyn_ts: ignore malformed frames
+ without releasing slots
+
+Match the mainline Hynitron CST3xx behaviour: if the touch count or the
+trailing 0xAB check byte is invalid, return without touching the input
+state. Previously the driver clamped the count and fell through to the
+release path, turning a single corrupted I2C frame into a spurious
+all-fingers-up; that cancels in-progress gestures and makes the touch UI
+feel unresponsive. Validate all finger ids before reporting as well.
+---
+ drivers/input/touchscreen/ai35g_hyn_ts.c | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/input/touchscreen/ai35g_hyn_ts.c b/drivers/input/touchscreen/ai35g_hyn_ts.c
+index de09826ac..a4f11fd22 100644
+--- a/drivers/input/touchscreen/ai35g_hyn_ts.c
++++ b/drivers/input/touchscreen/ai35g_hyn_ts.c
+@@ -74,13 +74,31 @@ static irqreturn_t hyn_ts_irq_thread(int irq, void *dev_id)
+ 
+ 	cnt = buf[5] & 0x7f;
+ 	if (cnt > ts->max_touches)
+-		cnt = ts->max_touches;
++		return IRQ_HANDLED;
+ 	if (cnt > 1) {
+ 		end_byte = cnt * 5 + 2;
+ 		if (end_byte >= sizeof(buf) || buf[end_byte] != 0xab)
+-			goto out_sync;
++			return IRQ_HANDLED;
++	}
++
++	/*
++	 * Validate every finger id in the frame before touching the input
++	 * state.  A malformed frame (common on a noisy I2C bus) must not
++	 * release active slots: that would generate a spurious "up" and
++	 * cancel an in-progress swipe gesture.
++	 */
++	idx = 0;
++	for (i = 0; i < cnt; i++) {
++		u8 id = (buf[idx] >> 4) & 0x0f;
++
++		if (id >= ts->max_touches)
++			return IRQ_HANDLED;
++		idx += 5;
++		if (i == 0)
++			idx += 2;
+ 	}
+ 
++	idx = 0;
+ 	for (i = 0; i < cnt; i++) {
+ 		u8 *p = &buf[idx];
+ 		u8 id = (p[0] >> 4) & 0x0f;
+@@ -110,7 +128,6 @@ static irqreturn_t hyn_ts_irq_thread(int irq, void *dev_id)
+ 		}
+ 	}
+ 
+-out_sync:
+ 	for (i = 0; i < ts->max_touches; i++) {
+ 		if (!test_bit(i, &active_slots)) {
+ 			input_mt_slot(ts->input, i);
+-- 
+2.43.0
+

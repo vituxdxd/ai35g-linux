@@ -1,0 +1,162 @@
+Upstream-Status: Pending
+
+diff --git a/src/settings/src/aboutsettings.cpp b/src/settings/src/aboutsettings.cpp
+index facac1f..a9a14a5 100644
+--- a/src/settings/src/aboutsettings.cpp
++++ b/src/settings/src/aboutsettings.cpp
+@@ -42,6 +42,10 @@ void AboutSettings::ensureOsRelease()
+             m_osVersion = val;
+         else if (key == "VERSION")
+             m_osVersion = val;
++        else if (key == "MAINTAINER")
++            m_maintainer = val;
++        else if (key == "HARDWARE_SOC")
++            m_soc = val;
+     }
+ }
+ 
+@@ -85,3 +89,109 @@ QString AboutSettings::serial()
+     }
+     return QString();
+ }
++
++QString AboutSettings::maintainer()
++{
++    ensureOsRelease();
++    return m_maintainer;
++}
++
++QString AboutSettings::soc()
++{
++    ensureOsRelease();
++    return m_soc;
++}
++
++QString AboutSettings::imei()
++{
++    const QDir ofono("/var/lib/ofono");
++    const QStringList entries = ofono.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
++    for (const QString &entry : entries) {
++        bool ok = false;
++        if (entry.size() == 15) {
++            entry.toULongLong(&ok);
++            if (ok)
++                return entry;
++        }
++    }
++    return QString();
++}
++
++QString AboutSettings::cpuModel()
++{
++    int cores = 0;
++    QString implementer, part, modelName;
++
++    QFile f("/proc/cpuinfo");
++    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
++        QTextStream in(&f);
++        while (!in.atEnd()) {
++            const QString line = in.readLine();
++            if (line.startsWith("processor"))
++                ++cores;
++            else if (line.startsWith("CPU implementer"))
++                implementer = line.section(':', 1).trimmed();
++            else if (line.startsWith("CPU part"))
++                part = line.section(':', 1).trimmed();
++            else if (line.startsWith("model name"))
++                modelName = line.section(':', 1).trimmed();
++        }
++    }
++
++    if (!modelName.isEmpty())
++        return cores ? QString("%1x %2").arg(cores).arg(modelName) : modelName;
++
++    QString name;
++    if (part == "0xd03")
++        name = "ARM Cortex-A53";
++    else if (part == "0xd05")
++        name = "ARM Cortex-A55";
++    else if (part == "0xd07")
++        name = "ARM Cortex-A57";
++    else if (part == "0xd08")
++        name = "ARM Cortex-A72";
++    else if (part == "0xd0a")
++        name = "ARM Cortex-A75";
++    else if (part == "0xd0b")
++        name = "ARM Cortex-A76";
++    else if (!part.isEmpty())
++        name = QString("ARM64 (implementer %1, part %2)").arg(implementer, part);
++    else
++        name = "ARM64";
++
++    return cores ? QString("%1x %2").arg(cores).arg(name) : name;
++}
++
++QString AboutSettings::gpuModel()
++{
++    const QDir drm("/sys/class/drm");
++    const QStringList cards = drm.entryList(QStringList() << "card[0-9]*",
++                                            QDir::Dirs | QDir::NoDotAndDotDot,
++                                            QDir::Name);
++    for (const QString &card : cards) {
++        QFile f("/sys/class/drm/" + card + "/device/uevent");
++        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
++            continue;
++
++        QString driver, compatible;
++        QTextStream in(&f);
++        while (!in.atEnd()) {
++            const QString line = in.readLine().trimmed();
++            if (line.startsWith("DRIVER="))
++                driver = line.mid(7);
++            else if (line.startsWith("OF_COMPATIBLE_0="))
++                compatible = line.mid(16);
++        }
++
++        if (driver == "panfrost") {
++            if (compatible == "arm,mali-t820")
++                return "Mali-T820 (Panfrost)";
++            if (compatible.startsWith("arm,mali-"))
++                return "Mali (Panfrost)";
++            return "Panfrost";
++        }
++        if (!driver.isEmpty() && driver != "sprd-drm-drv")
++            return driver;
++    }
++    return QString();
++}
+diff --git a/src/settings/src/aboutsettings.h b/src/settings/src/aboutsettings.h
+index 2f76360..504b9bc 100644
+--- a/src/settings/src/aboutsettings.h
++++ b/src/settings/src/aboutsettings.h
+@@ -22,6 +22,11 @@ class AboutSettings : public QObject
+     Q_PROPERTY(QString softwareVersion     READ softwareVersion     CONSTANT)
+     Q_PROPERTY(QString wlanMacAddress      READ wlanMacAddress      CONSTANT)
+     Q_PROPERTY(QString serial              READ serial              CONSTANT)
++    Q_PROPERTY(QString imei                READ imei                CONSTANT)
++    Q_PROPERTY(QString maintainer          READ maintainer          CONSTANT)
++    Q_PROPERTY(QString cpuModel            READ cpuModel            CONSTANT)
++    Q_PROPERTY(QString gpuModel            READ gpuModel            CONSTANT)
++    Q_PROPERTY(QString soc                 READ soc                 CONSTANT)
+ 
+ public:
+     explicit AboutSettings(QObject *parent = nullptr);
+@@ -30,11 +35,18 @@ public:
+     QString softwareVersion();
+     QString wlanMacAddress();
+     QString serial();
++    QString imei();
++    QString maintainer();
++    QString cpuModel();
++    QString gpuModel();
++    QString soc();
+ 
+ private:
+     void ensureOsRelease();
+     QString m_osName;
+     QString m_osVersion;
++    QString m_maintainer;
++    QString m_soc;
+     bool    m_osReleaseParsed = false;
+ };
+ 

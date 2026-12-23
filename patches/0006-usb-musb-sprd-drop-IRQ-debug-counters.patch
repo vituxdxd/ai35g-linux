@@ -1,0 +1,49 @@
+From ba28a8289041d16572971178359a75d5533abfc7 Mon Sep 17 00:00:00 2001
+From: ai35g <ai35g@local>
+Date: Wed, 23 Dec 2026 15:01:52 +0000
+Subject: [PATCH 6/9] usb: musb: sprd: drop IRQ debug counters
+
+---
+ drivers/usb/musb/musb_sprd.c | 12 +-----------
+ 1 file changed, 1 insertion(+), 11 deletions(-)
+
+diff --git a/drivers/usb/musb/musb_sprd.c b/drivers/usb/musb/musb_sprd.c
+index 8804f8eb2..cfcb611fb 100644
+--- a/drivers/usb/musb/musb_sprd.c
++++ b/drivers/usb/musb/musb_sprd.c
+@@ -65,8 +65,6 @@ static struct musb_hdrc_config sprd_musb_config = {
+ 	.fifo_cfg_size	= ARRAY_SIZE(sprd_musb_fifo_cfg),
+ };
+ 
+-static unsigned int sprd_irq_cnt, sprd_tx_cnt, sprd_rx_cnt, sprd_usb_cnt;
+-
+ static irqreturn_t sprd_musb_interrupt(int irq, void *__hci)
+ {
+ 	struct musb *musb = __hci;
+@@ -87,14 +85,6 @@ static irqreturn_t sprd_musb_interrupt(int irq, void *__hci)
+ 	musb->int_rx = musb_readw(musb->mregs, MUSB_INTRRX) & mask16;
+ 
+ 	if (musb->int_usb || musb->int_tx || musb->int_rx) {
+-		sprd_irq_cnt++;
+-		if (musb->int_usb) sprd_usb_cnt++;
+-		if (musb->int_tx) sprd_tx_cnt++;
+-		if (musb->int_rx) sprd_rx_cnt++;
+-		if (sprd_irq_cnt <= 45 || (sprd_irq_cnt % 50) == 0)
+-			dev_info_ratelimited(musb->controller, "irq#%u usb=0x%x tx=0x%x rx=0x%x dma=0x%x\n",
+-				sprd_irq_cnt, musb->int_usb, musb->int_tx, musb->int_rx,
+-				readl_relaxed(musb->mregs + 0x100c));
+ 		retval = musb_interrupt(musb);
+ 	}
+ #ifdef CONFIG_USB_SPRD_DMA
+@@ -138,7 +128,7 @@ static int sprd_musb_init(struct musb *musb)
+ 	musb->isr = sprd_musb_interrupt;
+ 	/* Always present as peripheral device when cable is attached */
+ 	musb->xceiv->otg->state = OTG_STATE_B_IDLE;
+-	dev_info(musb->controller, "sprd-musb init: hwvers=0x%x power=0x%x dma_pause=0x%x\n",
++	dev_dbg(musb->controller, "sprd-musb init: hwvers=0x%x power=0x%x dma_pause=0x%x\n",
+ 		 musb->hwvers, musb_readb(musb->mregs, MUSB_POWER),
+ 		 readl_relaxed(musb->mregs + 0x1000));
+ 	return 0;
+-- 
+2.43.0
+

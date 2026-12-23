@@ -1,0 +1,14 @@
+ID=asteroid
+NAME="AsteroidOS"
+VERSION="2.2-nightly (ai35g)"
+VERSION_ID="2.2-nightly"
+PRETTY_NAME="AsteroidOS 2.2-nightly for Microwear ULTRA Ai 3 5G"
+CPE_NAME="cpe:/o:openembedded:asteroid:2.2-nightly"
+BUILD_ID="ai35g-20261223-v74"
+LOGO=logo-asteroidos
+HOME_URL="https://asteroidos.org/"
+HARDWARE_MODEL="Microwear ULTRA Ai 3 5G"
+HARDWARE_CODENAME="ai35g"
+HARDWARE_SOC="UNISOC SC9832E/SL8541E (sharkle)"
+KERNEL="Linux 7.4.0 mainline + Panfrost"
+MAINTAINER="@vituxdxd"

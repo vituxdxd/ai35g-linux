@@ -1,0 +1,32 @@
+From 9f636aee62132f8c4757309ff8a2300ee2b60978 Mon Sep 17 00:00:00 2001
+From: ai35g <ai35g@local>
+Date: Wed, 23 Dec 2026 04:45:24 +0000
+Subject: [PATCH 3/9] drm/panfrost: enable JS_CONFIG_START_MMU on Mali-T820
+ (HW_ISSUE_10649)
+
+Without JS_CONFIG_START_MMU the job slot on the SC9832E T820 (r1p0) reports
+DATA_INVALID_FAULT with head=tail for every job chain (even a NULL job),
+because the JS never starts the MMU for the job chain fetch. Set
+HW_ISSUE_10649 for hw_issues_t820 so panfrost_job_hw_submit() sets
+JS_CONFIG_START_MMU. With this (and non-coherent DMA, matching the vendor
+system-coherency=<31>), NULL jobs, Mesa fragment jobs and eglfs_kms/OpenGL
+work on the ai35g watch.
+---
+ drivers/gpu/drm/panfrost/panfrost_issues.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_issues.h b/drivers/gpu/drm/panfrost/panfrost_issues.h
+index dd39946bb..cc34b4265 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_issues.h
++++ b/drivers/gpu/drm/panfrost/panfrost_issues.h
+@@ -219,6 +219,7 @@ enum panfrost_hw_issue {
+ 	BIT_ULL(HW_ISSUE_T76X_3542))
+ 
+ #define hw_issues_t820 (\
++	BIT_ULL(HW_ISSUE_10649) | \
+ 	BIT_ULL(HW_ISSUE_10883) | \
+ 	BIT_ULL(HW_ISSUE_T76X_3953) | \
+ 	BIT_ULL(HW_ISSUE_TMIX_8438))
+-- 
+2.43.0
+
