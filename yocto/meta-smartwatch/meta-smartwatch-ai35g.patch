@@ -2109,12 +2109,47 @@ index 0000000..e47b442
 +
 +RDEPENDS:pulseaudio-server:remove:ai35g = "pulseaudio-modules-droid-jb2q"
 +RDEPENDS:pulseaudio-server:append:ai35g = " pulseaudio-module-alsa-card pulseaudio-module-alsa-sink pulseaudio-module-alsa-source pulseaudio-module-udev-detect alsa-utils"
+diff --git a/meta-ai35g/recipes-nemomobile/mce/files/0009-ai35g-export-evin_iomon_generate_activity.patch b/meta-ai35g/recipes-nemomobile/mce/files/0009-ai35g-export-evin_iomon_generate_activity.patch
+new file mode 100644
+index 0000000..c8435f0
+--- /dev/null
++++ b/meta-ai35g/recipes-nemomobile/mce/files/0009-ai35g-export-evin_iomon_generate_activity.patch
+@@ -0,0 +1,22 @@
++Upstream-Status: Inappropriate [ai35g build fix]
++
++--- a/event-input.c
+++++ b/event-input.c
++@@ -295,7 +295,7 @@
++ 
++ // common rate limited activity generation
++ 
++-static void         evin_iomon_generate_activity                (struct input_event *ev, bool cooked, bool raw);
+++void                evin_iomon_generate_activity                (struct input_event *ev, bool cooked, bool raw);
++ 
++ // event handling by device type
++ 
++@@ -2024,7 +2024,7 @@
++  * @param cooked   True, if generic activity should be sent
++  * @param raw      True, if non-synthetized activity should be sent
++  */
++-static void
+++void
++ evin_iomon_generate_activity(struct input_event *ev, bool cooked, bool raw)
++ {
++     static time_t t_cooked = 0;
 diff --git a/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend b/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend
 new file mode 100644
-index 0000000..1c29850
+index 0000000..041c1e2
 --- /dev/null
 +++ b/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,23 @@
++FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
++
++# ai35g: keep upstream true double-tap detection instead of the AsteroidOS
++# long-press emulation patch; export the activity helper used by other patches.
++SRC_URI:remove = "file://0001-Double-tap-emulation-Adapts-the-state-machine-to-a-s.patch"
++SRC_URI += "file://0009-ai35g-export-evin_iomon_generate_activity.patch"
++
 +# ai35g defaults: no proximity sensor, sane brightness/dim, no ALS so the
 +# display can always be woken by MCE from userspace.
 +do_install:append:ai35g() {

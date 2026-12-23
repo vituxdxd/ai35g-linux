@@ -7,6 +7,9 @@
   - Mesa/Panfrost (`mesa.bbappend` com `panfrost libclc` e
     `-Dlegacy-wayland=bind-wayland-display`);
   - `ai35g-daemons` só com propd/powerd/crownd/usb-adb;
+  - MCE com double-tap upstream restaurado (remove o patch 0001 de emulação
+    por longpress e adiciona o patch 0009 que exporta
+    `evin_iomon_generate_activity` para o patch de tilt-to-wake);
   - ambiente do compositor (`10-platform.conf` eglfs_kms/noafbc/dmabuf,
     `/etc/ai35g-eglfs-kms.json`, `20-device.conf` sem hybris);
   - defaults do MCE (proximity off, brilho 60, sem ALS, dim 15s);

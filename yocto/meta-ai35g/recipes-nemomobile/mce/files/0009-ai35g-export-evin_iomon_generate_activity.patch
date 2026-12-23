@@ -1,0 +1,22 @@
+Upstream-Status: Inappropriate [ai35g build fix]
+
+--- a/event-input.c
++++ b/event-input.c
+@@ -295,7 +295,7 @@
+ 
+ // common rate limited activity generation
+ 
+-static void         evin_iomon_generate_activity                (struct input_event *ev, bool cooked, bool raw);
++void                evin_iomon_generate_activity                (struct input_event *ev, bool cooked, bool raw);
+ 
+ // event handling by device type
+ 
+@@ -2024,7 +2024,7 @@
+  * @param cooked   True, if generic activity should be sent
+  * @param raw      True, if non-synthetized activity should be sent
+  */
+-static void
++void
+ evin_iomon_generate_activity(struct input_event *ev, bool cooked, bool raw)
+ {
+     static time_t t_cooked = 0;

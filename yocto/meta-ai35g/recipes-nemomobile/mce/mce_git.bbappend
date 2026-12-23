@@ -1,3 +1,10 @@
+FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
+
+# ai35g: keep upstream true double-tap detection instead of the AsteroidOS
+# long-press emulation patch; export the activity helper used by other patches.
+SRC_URI:remove = "file://0001-Double-tap-emulation-Adapts-the-state-machine-to-a-s.patch"
+SRC_URI += "file://0009-ai35g-export-evin_iomon_generate_activity.patch"
+
 # ai35g defaults: no proximity sensor, sane brightness/dim, no ALS so the
 # display can always be woken by MCE from userspace.
 do_install:append:ai35g() {
