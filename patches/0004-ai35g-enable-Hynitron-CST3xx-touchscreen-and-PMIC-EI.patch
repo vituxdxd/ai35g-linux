@@ -1,7 +1,7 @@
 From 1e7644896e99f5079e8bff8c3c85470b28d48485 Mon Sep 17 00:00:00 2001
 From: ai35g <ai35g@local>
 Date: Wed, 23 Dec 2026 05:25:43 +0000
-Subject: [PATCH 4/9] ai35g: enable Hynitron CST3xx touchscreen and PMIC EIC
+Subject: [PATCH 04/10] ai35g: enable Hynitron CST3xx touchscreen and PMIC EIC
  power key
 
 - Add ai35g Hynitron CST3xx/CST9217 I2C multitouch driver (hynitron,hyn_ts):

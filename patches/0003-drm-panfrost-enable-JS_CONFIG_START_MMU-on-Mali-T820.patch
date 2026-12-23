@@ -1,7 +1,7 @@
 From 9f636aee62132f8c4757309ff8a2300ee2b60978 Mon Sep 17 00:00:00 2001
 From: ai35g <ai35g@local>
 Date: Wed, 23 Dec 2026 04:45:24 +0000
-Subject: [PATCH 3/9] drm/panfrost: enable JS_CONFIG_START_MMU on Mali-T820
+Subject: [PATCH 03/10] drm/panfrost: enable JS_CONFIG_START_MMU on Mali-T820
  (HW_ISSUE_10649)
 
 Without JS_CONFIG_START_MMU the job slot on the SC9832E T820 (r1p0) reports
