@@ -4,7 +4,7 @@
   `meta-ai35g` sobre o upstream `db797c5`:
   - máquina mainline sem hybris (sem `android-system-image`/`bluebinder`/
     `sensorfw-hybris`/módulos vendor; mantém `android-tools-adbd`);
-  - Mesa/Panfrost (`mesa.bbappend` com `-android`/`panfrost libclc` e
+  - Mesa/Panfrost (`mesa.bbappend` com `panfrost libclc` e
     `-Dlegacy-wayland=bind-wayland-display`);
   - `ai35g-daemons` só com propd/powerd/crownd/usb-adb;
   - ambiente do compositor (`10-platform.conf` eglfs_kms/noafbc/dmabuf,
