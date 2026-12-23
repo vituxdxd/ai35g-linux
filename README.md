@@ -28,7 +28,9 @@ Mantenedor: **[@vituxdxd](https://github.com/vituxdxd)**
   brilho/DIM, wake por power e toque (emulação por longpress/swipe).
 - **Rootfs:** 3 plugins `qml-asteroid` atualizados (corrige o swipe-back da
   borda), journald limitado, `/etc/os-release` e `/etc/machine-info` com
-  hardware e `@vituxdxd`, About com SoC/CPU/GPU/manter (patches em `yocto/`).
+  hardware e `@vituxdxd`. Página About do Settings mostra **Maintainer
+  `@vituxdxd`**, SoC, **Processor 4x ARM Cortex-A53**, **GPU Mali-T820
+  (Panfrost)** e Kernel (patches em `yocto/`).
 
 ## Hardware
 
@@ -145,10 +147,13 @@ com `DATA_INVALID_FAULT` — workaround `PAN_MESA_DEBUG=noafbc`.
 - Charger/FGU completos (coulomb counter/calibração de fábrica, tensões de
   charge por perfil de bateria); hoje há OCV mínimo + status de charger.
 - Double-tap wake verdadeiro (hoje o wake é por power ou longpress/swipe).
-- Página About com CPU/GPU/SoC/manter (patches prontos; build/validação em
-  andamento).
-- Limpeza final do Yocto (remover `hybris`/`bluebinder` da imagem), imagem
-  rootfs limpa e publicação de imagens prontas.
+- Estabilidade do USB ADB: o gadget `18d1:d002` pode continuar enumerado com
+  o `adbd` parado de responder (leitura do endpoint retorna `EINVAL`); falta
+  supervisão/recovery robusto e root cause no MUSB/FunctionFS. O serviço
+  `ai35g-usb-adb` já tem `Restart=always`, mas não cobre todos os casos.
+- Limpeza final do Yocto (camada `meta-ai35g` já sem providers Android/
+  `bluebinder`/serviços hybris), geração e validação de uma imagem rootfs
+  limpa (`bitbake asteroid-image`) e publicação de imagens prontas.
 
 ## Créditos
 

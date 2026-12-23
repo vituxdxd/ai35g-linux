@@ -1,7 +1,7 @@
 Upstream-Status: Pending
 
 diff --git a/src/settings/src/aboutsettings.cpp b/src/settings/src/aboutsettings.cpp
-index facac1f..a9a14a5 100644
+index facac1f..fe07123 100644
 --- a/src/settings/src/aboutsettings.cpp
 +++ b/src/settings/src/aboutsettings.cpp
 @@ -42,6 +42,10 @@ void AboutSettings::ensureOsRelease()
@@ -15,7 +15,7 @@ index facac1f..a9a14a5 100644
      }
  }
  
-@@ -85,3 +89,109 @@ QString AboutSettings::serial()
+@@ -85,3 +89,108 @@ QString AboutSettings::serial()
      }
      return QString();
  }
@@ -54,9 +54,8 @@ index facac1f..a9a14a5 100644
 +
 +    QFile f("/proc/cpuinfo");
 +    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-+        QTextStream in(&f);
-+        while (!in.atEnd()) {
-+            const QString line = in.readLine();
++        const QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
++        for (const QString &line : lines) {
 +            if (line.startsWith("processor"))
 +                ++cores;
 +            else if (line.startsWith("CPU implementer"))
@@ -104,9 +103,9 @@ index facac1f..a9a14a5 100644
 +            continue;
 +
 +        QString driver, compatible;
-+        QTextStream in(&f);
-+        while (!in.atEnd()) {
-+            const QString line = in.readLine().trimmed();
++        const QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
++        for (const QString &raw : lines) {
++            const QString line = raw.trimmed();
 +            if (line.startsWith("DRIVER="))
 +                driver = line.mid(7);
 +            else if (line.startsWith("OF_COMPATIBLE_0="))

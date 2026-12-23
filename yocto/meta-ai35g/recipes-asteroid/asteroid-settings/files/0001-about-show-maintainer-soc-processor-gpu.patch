@@ -1,7 +1,7 @@
 Upstream-Status: Pending
 
 diff --git a/src/qml/AboutPage.qml b/src/qml/AboutPage.qml
-index 02e8982..fbc59c8 100644
+index 02e8982..e8a62d5 100644
 --- a/src/qml/AboutPage.qml
 +++ b/src/qml/AboutPage.qml
 @@ -84,6 +84,10 @@ Flickable {
@@ -15,3 +15,13 @@ index 02e8982..fbc59c8 100644
                  { label: qsTr("WLAN MAC"), text: about.wlanMacAddress },
                  { label: qsTr("IMEI"), text: about.imei },
                  { label: qsTr("Serial number"), text: about.serial },
+@@ -121,6 +125,9 @@ Flickable {
+                 }
+                 Label {
+                     text: modelData.text
++                    width: parent.width * 0.9
++                    wrapMode: Text.Wrap
++                    horizontalAlignment: Text.AlignHCenter
+                     anchors.horizontalCenter: parent.horizontalCenter
+                 }
+             }
