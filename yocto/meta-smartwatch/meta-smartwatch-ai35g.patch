@@ -15,17 +15,17 @@ index 0000000..537d578
 +LAYERSERIES_COMPAT_ai35g-hybris-layer = "wrynose"
 diff --git a/meta-ai35g/conf/machine/ai35g.conf b/meta-ai35g/conf/machine/ai35g.conf
 new file mode 100644
-index 0000000..539a798
+index 0000000..426ec48
 --- /dev/null
 +++ b/meta-ai35g/conf/machine/ai35g.conf
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,42 @@
 +#@TYPE: Machine
 +#@NAME: Microwear ULTRA Ai 3 5G (UNISOC SL8541E / SC9832E)
 +#@DESCRIPTION: Pure 64-bit aarch64 (ARMv8-A Cortex-A53 + CRC + Crypto) AsteroidOS 2.2-nightly adaptation for Microwear ULTRA Ai 3 5G
 +
 +require conf/machine/include/arm/armv8a/tune-cortexa53.inc
 +DEFAULTTUNE = "cortexa53-crypto"
-+# Single-arch /usr/lib for native 64-bit glibc AsteroidOS; Android 64-bit bionic HALs stay cleanly in /vendor/lib64 and /system/lib64.
++# Single-arch /usr/lib for the native 64-bit glibc AsteroidOS userspace.
 +BASE_LIB:tune-cortexa53-crypto = "lib"
 +
 +# Mainline Linux 7.4 + Mesa/Panfrost (no libhybris/hybris-machine override)
@@ -47,20 +47,17 @@ index 0000000..539a798
 +MACHINE_HAS_WLAN = "true"
 +MACHINE_HAS_SPEAKER = "true"
 +
-+# Our custom 64-bit Linux 4.4.83 kernel (/srv/ai35g/out/kernel/Image) is prebuilt with exact 531/531
-+# module symbol CRC parity for mali.ko, sprdwl_ng.ko, sprdbt_tty.ko, and sprd_fm.ko.
++# The mainline Linux 7.4 kernel, DTB and initramfs are packaged separately as
++# an AVB-signed boot image; Yocto builds the rootfs only.
 +KERNEL_IMAGETYPE = "Image"
 +PREFERRED_PROVIDER_virtual/kernel = "linux-dummy"
 +
-+PREFERRED_PROVIDER_virtual/android-headers = "android-headers-halium"
-+PREFERRED_VERSION_android-headers-halium = "8.1"
-+PREFERRED_PROVIDER_virtual/android-system-image = "android-ai35g"
-+
 +PREFERRED_PROVIDER_android-tools-conf = "android-tools-conf-configfs"
 +
-+# Pure 64-bit stack: replace 32-bit android-system & firmwared with our native 64-bit shim, Rust daemons, and CRC-matched modules
-+IMAGE_INSTALL:remove = "android-system firmwared"
-+IMAGE_INSTALL += "android-ai35g ai35g-kernel-modules ai35g-daemons udev-droid-system bluebinder swclock-offset sensorfw-hybris-hal-plugins asteroid-hrm asteroid-compass wireless-regdb-static"
++# Mainline userspace: no Android system image, bluebinder/hybris HALs or
++# vendor kernel modules. adbd is only used for USB ADB over FunctionFS.
++IMAGE_INSTALL:remove = "android-system firmwared bluebinder sensorfw-hybris-hal-plugins android-ai35g ai35g-kernel-modules"
++IMAGE_INSTALL += "android-tools-adbd ai35g-daemons swclock-offset asteroid-hrm asteroid-compass wireless-regdb-static"
 +
 +# Default timezone: Brasilia official time (UTC-3, America/Sao_Paulo)
 +DEFAULT_TIMEZONE = "America/Sao_Paulo"
@@ -213,25 +210,75 @@ index 0000000..c414d6a
 +++ b/meta-ai35g/recipes-android/android-init/android-init_1.0.bbappend
 @@ -0,0 +1 @@
 +FILESEXTRAPATHS:prepend:ai35g := "${THISDIR}/android-init:"
+diff --git a/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/10-platform.conf b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/10-platform.conf
+new file mode 100644
+index 0000000..73d0c3a
+--- /dev/null
++++ b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/10-platform.conf
+@@ -0,0 +1,7 @@
++QT_QPA_PLATFORM=eglfs
++QT_QPA_EGLFS_INTEGRATION=eglfs_kms
++QT_QPA_EGLFS_KMS_CONFIG=/etc/ai35g-eglfs-kms.json
++PAN_MESA_DEBUG=noafbc
++QT_QPA_EGLFS_KMS_ATOMIC=1
++QT_QPA_EGLFS_ALWAYS_SET_MODE=1
++QT_WAYLAND_HARDWARE_INTEGRATION=linux-dmabuf-unstable-v1
 diff --git a/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/20-device.conf b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/20-device.conf
 new file mode 100644
-index 0000000..6b67b17
+index 0000000..d0a4e69
 --- /dev/null
 +++ b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/20-device.conf
-@@ -0,0 +1,6 @@
-+QT_QPA_FORCE_HWC2=1
-+QT_QPA_NO_FRAMEBUFFER_FIRST=1
-+QPA_HWC_FORCE_GLES=1
-+QT_OPENGL_NO_BGRA=1
-+LIPSTICK_OPTIONS="-plugin evdevkeyboard:/dev/input/gpio-keys -plugin evdevmouse:/dev/input/crown"
-+HYBRIS_LD_LIBRARY_PATH=/usr/libexec/hal-droid/system/lib64:/vendor/lib64:/system/lib64:/system/lib64/vndk-27:/system/lib64/vndk-sp-27
+@@ -0,0 +1 @@
++LIPSTICK_OPTIONS=
+diff --git a/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/ai35g-eglfs-kms.json b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/ai35g-eglfs-kms.json
+new file mode 100644
+index 0000000..aa5fd68
+--- /dev/null
++++ b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs/ai35g-eglfs-kms.json
+@@ -0,0 +1 @@
++{"device": "/dev/dri/card0", "hwcursor": false}
 diff --git a/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs_%.bbappend b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs_%.bbappend
 new file mode 100644
-index 0000000..b2ade73
+index 0000000..af55e8b
 --- /dev/null
 +++ b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher-configs_%.bbappend
-@@ -0,0 +1 @@
+@@ -0,0 +1,7 @@
 +FILESEXTRAPATHS:prepend:ai35g := "${THISDIR}/asteroid-launcher-configs:"
++SRC_URI:append:ai35g = " file://ai35g-eglfs-kms.json"
++
++do_install:append:ai35g() {
++    install -d ${D}${sysconfdir}
++    install -m 0644 ${UNPACKDIR}/ai35g-eglfs-kms.json ${D}${sysconfdir}/ai35g-eglfs-kms.json
++}
+diff --git a/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher_%.bbappend b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher_%.bbappend
+new file mode 100644
+index 0000000..dc3d002
+--- /dev/null
++++ b/meta-ai35g/recipes-asteroid/asteroid-launcher/asteroid-launcher_%.bbappend
+@@ -0,0 +1,2 @@
++FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
++SRC_URI += "file://0001-watchface-clamp-chargecolor-index.patch"
+diff --git a/meta-ai35g/recipes-asteroid/asteroid-launcher/files/0001-watchface-clamp-chargecolor-index.patch b/meta-ai35g/recipes-asteroid/asteroid-launcher/files/0001-watchface-clamp-chargecolor-index.patch
+new file mode 100644
+index 0000000..ac44fc9
+--- /dev/null
++++ b/meta-ai35g/recipes-asteroid/asteroid-launcher/files/0001-watchface-clamp-chargecolor-index.patch
+@@ -0,0 +1,15 @@
++Upstream-Status: Pending
++
++diff --git a/src/watchfaces/000-default-digital.qml b/src/watchfaces/000-default-digital.qml
++index f92e69b..e687795 100644
++--- a/src/watchfaces/000-default-digital.qml
+++++ b/src/watchfaces/000-default-digital.qml
++@@ -135,7 +135,7 @@ Item {
++                 property bool clockwise: true
++                 property real arcStrokeWidth: .055
++                 property real scalefactor: .45 - (arcStrokeWidth / 2)
++-                property int chargecolor: Math.floor(batteryChargePercentage.percent / 33.35) | 0
+++                property int chargecolor: Math.min(2, Math.max(0, Math.floor(batteryChargePercentage.percent / 33.35) | 0))
++                 readonly property var colorArray: ["red", "yellow", Qt.rgba(.318, 1, .051, .9)]
++ 
++                 model: segmentAmount
 diff --git a/meta-ai35g/recipes-asteroid/asteroid-settings/asteroid-settings_%.bbappend b/meta-ai35g/recipes-asteroid/asteroid-settings/asteroid-settings_%.bbappend
 new file mode 100644
 index 0000000..0f86d39
@@ -463,11 +510,11 @@ index 0000000..85d7ca3
 +FILESEXTRAPATHS:prepend:ai35g := "${THISDIR}/${PN}:"
 diff --git a/meta-ai35g/recipes-core/ai35g-daemons/ai35g-daemons_0.1.bb b/meta-ai35g/recipes-core/ai35g-daemons/ai35g-daemons_0.1.bb
 new file mode 100644
-index 0000000..f0366d9
+index 0000000..930aea1
 --- /dev/null
 +++ b/meta-ai35g/recipes-core/ai35g-daemons/ai35g-daemons_0.1.bb
-@@ -0,0 +1,85 @@
-+SUMMARY = "Native 64-bit Cortex-A53 Rust daemons and verified system configs for Microwear ULTRA Ai 3 5G"
+@@ -0,0 +1,70 @@
++SUMMARY = "Native 64-bit Cortex-A53 Rust daemons and system configs for Microwear ULTRA Ai 3 5G"
 +LICENSE = "MIT"
 +LIC_FILES_CHKSUM = "file://${COREBASE}/meta/COPYING.MIT;md5=3da9cfbcb788c80a0384361b4de20420"
 +
@@ -485,14 +532,8 @@ index 0000000..f0366d9
 +    file://ai35g-propd.service \
 +    file://ai35g-powerd.service \
 +    file://ai35g-crownd.service \
-+    file://ai35g-hwservicemanager.service \
-+    file://ai35g-vndservicemanager.service \
-+    file://ai35g-configstore.service \
-+    file://ai35g-wcn-init.service \
-+    file://ai35g-bt-hal.service \
 +    file://ai35g-usb-adb.service \
 +    file://ai35g-usb-adb.sh \
-+    file://10-ai35g-bluebinder.conf \
 +    file://wpa-no-p2p.conf \
 +    file://wpa-no-p2p.service.conf \
 +    file://connman-main.conf \
@@ -505,11 +546,6 @@ index 0000000..f0366d9
 +    ai35g-propd.service \
 +    ai35g-powerd.service \
 +    ai35g-crownd.service \
-+    ai35g-hwservicemanager.service \
-+    ai35g-vndservicemanager.service \
-+    ai35g-configstore.service \
-+    ai35g-wcn-init.service \
-+    ai35g-bt-hal.service \
 +    ai35g-usb-adb.service \
 +"
 +SYSTEMD_AUTO_ENABLE = "enable"
@@ -519,12 +555,11 @@ index 0000000..f0366d9
 +
 +do_install() {
 +    install -d ${D}${bindir} ${D}${systemd_system_unitdir} \
-+               ${D}${systemd_system_unitdir}/bluebinder.service.d \
 +               ${D}${sysconfdir}/systemd/system/wpa_supplicant.service.d \
 +               ${D}${sysconfdir}/systemd/timesyncd.conf.d \
 +               ${D}${sysconfdir}/systemd/journald.conf.d \
 +               ${D}${sysconfdir}/wpa_supplicant \
-+               ${D}${sysconfdir}/connman \
++               ${D}${sysconfdir}/connman
 +
 +    install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-propd ${D}${bindir}/ai35g-propd
 +    install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-powerd ${D}${bindir}/ai35g-powerd
@@ -532,13 +567,10 @@ index 0000000..f0366d9
 +    install -m 0755 ${UNPACKDIR}/ai35g-usb-adb.sh ${D}${bindir}/ai35g-usb-adb.sh
 +
 +    for svc in ai35g-propd.service ai35g-powerd.service ai35g-crownd.service \
-+               ai35g-hwservicemanager.service ai35g-vndservicemanager.service \
-+               ai35g-configstore.service ai35g-wcn-init.service \
-+               ai35g-bt-hal.service ai35g-usb-adb.service; do
++               ai35g-usb-adb.service; do
 +        install -m 0644 ${UNPACKDIR}/$svc ${D}${systemd_system_unitdir}/$svc
 +    done
 +
-+    install -m 0644 ${UNPACKDIR}/10-ai35g-bluebinder.conf ${D}${systemd_system_unitdir}/bluebinder.service.d/10-ai35g-bluebinder.conf
 +    install -m 0644 ${UNPACKDIR}/wpa-no-p2p.conf ${D}${sysconfdir}/wpa_supplicant/no-p2p.conf
 +    install -m 0644 ${UNPACKDIR}/wpa-no-p2p.service.conf ${D}${sysconfdir}/systemd/system/wpa_supplicant.service.d/no-p2p.conf
 +    install -m 0644 ${UNPACKDIR}/connman-main.conf ${D}${sysconfdir}/connman/main.conf
@@ -563,13 +595,17 @@ index 0000000..b601051
 +Requires=ai35g-bt-hal.service
 diff --git a/meta-ai35g/recipes-core/ai35g-daemons/files/99-ai35g-persistent.conf b/meta-ai35g/recipes-core/ai35g-daemons/files/99-ai35g-persistent.conf
 new file mode 100644
-index 0000000..add5b62
+index 0000000..1473d2c
 --- /dev/null
 +++ b/meta-ai35g/recipes-core/ai35g-daemons/files/99-ai35g-persistent.conf
-@@ -0,0 +1,3 @@
+@@ -0,0 +1,7 @@
 +[Journal]
 +Storage=persistent
 +SyncIntervalSec=5s
++SystemMaxUse=16M
++RuntimeMaxUse=8M
++SystemKeepFree=48M
++MaxRetentionSec=7day
 diff --git a/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-bt-hal.service b/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-bt-hal.service
 new file mode 100644
 index 0000000..5420b28
@@ -877,14 +913,31 @@ index 0000000..d5fc44a
 +tmpfs                /var/volatile        tmpfs      defaults                     0  0
 +/dev/mmcblk0p35      /vendor              ext4       ro,nofail,noatime            0  0
 +/dev/mmcblk0p1       /productinfo         ext4       rw,nofail,nosuid,nodev,noatime 0 0
+diff --git a/meta-ai35g/recipes-core/base-files/base-files/machine-info b/meta-ai35g/recipes-core/base-files/base-files/machine-info
+new file mode 100644
+index 0000000..f14e516
+--- /dev/null
++++ b/meta-ai35g/recipes-core/base-files/base-files/machine-info
+@@ -0,0 +1,7 @@
++PRETTY_HOSTNAME="Microwear ULTRA Ai 3 5G"
++CHASSIS=watch
++HARDWARE_MODEL="Microwear ULTRA Ai 3 5G"
++HARDWARE_VENDOR=Microwear
++HARDWARE_CODENAME=ai35g
++HARDWARE_SOC="UNISOC SC9832E/SL8541E (sharkle)"
++MAINTAINER="@vituxdxd"
 diff --git a/meta-ai35g/recipes-core/base-files/base-files_%.bbappend b/meta-ai35g/recipes-core/base-files/base-files_%.bbappend
 new file mode 100644
-index 0000000..b7a19b3
+index 0000000..39caa7a
 --- /dev/null
 +++ b/meta-ai35g/recipes-core/base-files/base-files_%.bbappend
-@@ -0,0 +1,2 @@
+@@ -0,0 +1,6 @@
 +FILESEXTRAPATHS:prepend:ai35g := "${THISDIR}/${PN}:"
 +COMPATIBLE_MACHINE:ai35g = "ai35g"
++SRC_URI += "file://machine-info"
++do_install:append:ai35g() {
++    install -m 0644 ${UNPACKDIR}/machine-info ${D}${sysconfdir}/machine-info
++}
 diff --git a/meta-ai35g/recipes-core/initrdscripts/initramfs-scripts-android/init.machine.sh b/meta-ai35g/recipes-core/initrdscripts/initramfs-scripts-android/init.machine.sh
 new file mode 100755
 index 0000000..0a637e8
@@ -1814,6 +1867,21 @@ index 0000000..07c1daa
 +do_configure:prepend:ai35g() {
 +    cp ${UNPACKDIR}/hwc2_direct.c ${S}/hwc2/hwc2.c
 +}
+diff --git a/meta-ai35g/recipes-core/os-release/os-release.bbappend b/meta-ai35g/recipes-core/os-release/os-release.bbappend
+new file mode 100644
+index 0000000..183064b
+--- /dev/null
++++ b/meta-ai35g/recipes-core/os-release/os-release.bbappend
+@@ -0,0 +1,9 @@
++# ai35g metadata: device identification and maintainer, shown by Settings
++OS_RELEASE_FIELDS += " MAINTAINER HARDWARE_MODEL HARDWARE_CODENAME HARDWARE_SOC KERNEL"
++VERSION = "${DISTRO_VERSION} (ai35g)"
++PRETTY_NAME = "AsteroidOS ${VERSION} for Microwear ULTRA Ai 3 5G"
++MAINTAINER = "@vituxdxd"
++HARDWARE_MODEL = "Microwear ULTRA Ai 3 5G"
++HARDWARE_CODENAME = "ai35g"
++HARDWARE_SOC = "UNISOC SC9832E/SL8541E (sharkle)"
++KERNEL = "Linux 7.4.0 mainline + Panfrost"
 diff --git a/meta-ai35g/recipes-core/systemd/systemd/99-ai35g-hw.rules b/meta-ai35g/recipes-core/systemd/systemd/99-ai35g-hw.rules
 new file mode 100644
 index 0000000..8015533
@@ -2016,6 +2084,26 @@ index 0000000..e47b442
 +
 +RDEPENDS:pulseaudio-server:remove:ai35g = "pulseaudio-modules-droid-jb2q"
 +RDEPENDS:pulseaudio-server:append:ai35g = " pulseaudio-module-alsa-card pulseaudio-module-alsa-sink pulseaudio-module-alsa-source pulseaudio-module-udev-detect alsa-utils"
+diff --git a/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend b/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend
+new file mode 100644
+index 0000000..07759d6
+--- /dev/null
++++ b/meta-ai35g/recipes-nemomobile/mce/mce_git.bbappend
+@@ -0,0 +1,14 @@
++# ai35g defaults: no proximity sensor, sane brightness/dim, no ALS so the
++# display can always be woken by MCE from userspace.
++do_install:append:ai35g() {
++    cat >> ${D}${localstatedir}/lib/mce/builtin-gconf.values <<'EOF2'
++/system/osso/dsm/display/als_enabled=false
++/system/osso/dsm/display/color_profile=hardcoded
++/system/osso/dsm/display/display_dim_timeout=15
++/system/osso/dsm/display/display_brightness=60
++/system/osso/dsm/display/display_brightness_lpm=5
++/system/osso/dsm/display/max_display_brightness_levels=100
++/system/osso/dsm/display/wrist_sensor_available=0
++/system/osso/dsm/proximity/ps_enabled=false
++EOF2
++}
 diff --git a/meta-ai35g/recipes-nemomobile/ngfd/ngfd/ngfd.ini b/meta-ai35g/recipes-nemomobile/ngfd/ngfd/ngfd.ini
 new file mode 100644
 index 0000000..b94c5cf
