@@ -64,6 +64,7 @@ do_install() {
     # Mask legacy usb-moded/init_gfs so ai35g-usb-adb keeps FunctionFS ADB alive reliably
     ln -sf /dev/null ${D}${sysconfdir}/systemd/system/init_gfs.service
     ln -sf /dev/null ${D}${sysconfdir}/systemd/system/usb-moded.service
+    ln -sf /dev/null ${D}${sysconfdir}/systemd/system/android-tools-adbd.service
 
 }
 

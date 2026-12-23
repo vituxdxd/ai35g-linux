@@ -510,10 +510,10 @@ index 0000000..85d7ca3
 +FILESEXTRAPATHS:prepend:ai35g := "${THISDIR}/${PN}:"
 diff --git a/meta-ai35g/recipes-core/ai35g-daemons/ai35g-daemons_0.1.bb b/meta-ai35g/recipes-core/ai35g-daemons/ai35g-daemons_0.1.bb
 new file mode 100644
-index 0000000..930aea1
+index 0000000..0cc060c
 --- /dev/null
 +++ b/meta-ai35g/recipes-core/ai35g-daemons/ai35g-daemons_0.1.bb
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +SUMMARY = "Native 64-bit Cortex-A53 Rust daemons and system configs for Microwear ULTRA Ai 3 5G"
 +LICENSE = "MIT"
 +LIC_FILES_CHKSUM = "file://${COREBASE}/meta/COPYING.MIT;md5=3da9cfbcb788c80a0384361b4de20420"
@@ -580,6 +580,7 @@ index 0000000..930aea1
 +    # Mask legacy usb-moded/init_gfs so ai35g-usb-adb keeps FunctionFS ADB alive reliably
 +    ln -sf /dev/null ${D}${sysconfdir}/systemd/system/init_gfs.service
 +    ln -sf /dev/null ${D}${sysconfdir}/systemd/system/usb-moded.service
++    ln -sf /dev/null ${D}${sysconfdir}/systemd/system/android-tools-adbd.service
 +
 +}
 +
