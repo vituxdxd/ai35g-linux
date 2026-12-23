@@ -1,7 +1,9 @@
 # Yocto — camada meta-ai35g / patches
 
 - `meta-smartwatch/meta-smartwatch-ai35g.patch`: diff combinado da camada
-  `meta-ai35g` sobre o upstream `db797c5`:
+  `meta-ai35g` sobre o upstream `db797c5` (receitas mortas de
+  `android-init`/`android-ai35g`, `libhybris`, `libgbinder`, initramfs
+  Android e módulos vendor removidas; coleção renomeada para `ai35g`):
   - máquina mainline sem hybris (sem `android-system-image`/`bluebinder`/
     `sensorfw-hybris`/módulos vendor; mantém `android-tools-adbd`);
   - Mesa/Panfrost (`mesa.bbappend` com `panfrost libclc` e
