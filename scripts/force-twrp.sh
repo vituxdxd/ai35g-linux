@@ -111,13 +111,18 @@ REMOTE_TMP="/tmp/ai35g-bcb.bin"
 # Verify /dev/mmcblk0p4 really is the misc partition before writing.
 VERIFY_CMD='
 set -e
-PART=/dev/mmcblk0p4
-if [ ! -b "$PART" ]; then
-    echo "Erro: $PART nao existe." >&2
+if [ -b /dev/mmcblk0p4 ]; then
+    PART=/dev/mmcblk0p4
+    SYSNODE=/sys/class/block/mmcblk0p4/uevent
+elif [ -b /dev/block/mmcblk0p4 ]; then
+    PART=/dev/block/mmcblk0p4
+    SYSNODE=/sys/class/block/mmcblk0p4/uevent
+else
+    echo "Erro: mmcblk0p4 nao existe (nem em /dev nem em /dev/block)." >&2
     exit 1
 fi
-if [ -r /sys/class/block/mmcblk0p4/uevent ]; then
-    NAME=$(sed -n "s/^PARTNAME=//p" /sys/class/block/mmcblk0p4/uevent)
+if [ -r "$SYSNODE" ]; then
+    NAME=$(sed -n "s/^PARTNAME=//p" "$SYSNODE")
     if [ -n "$NAME" ] && [ "$NAME" != "misc" ]; then
         echo "Erro: mmcblk0p4 nao parece ser misc (PARTNAME=$NAME)." >&2
         exit 1

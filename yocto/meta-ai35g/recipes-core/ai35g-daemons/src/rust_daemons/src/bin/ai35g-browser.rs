@@ -12,6 +12,7 @@ use std::time::Duration;
 
 const LISTEN_ADDR: &str = "127.0.0.1:18080";
 const HOME_URL: &str = "http://127.0.0.1:18080/";
+const DEFAULT_START_URL: &str = "https://www.google.com/";
 const SERVO_BIN: &str = "/opt/servo/servoshell";
 const YT_DLP_BIN: &str = "/usr/bin/yt-dlp";
 const CFG_DIR: &str = "/etc/ai35g-browser";
@@ -90,15 +91,15 @@ fn config_path() -> PathBuf {
 
 fn load_config() -> Config {
     let mut cfg = Config {
-        use_gpu: true,
-        dark_oled: true,
+        use_gpu: false,
+        dark_oled: false,
     };
     if let Ok(txt) = fs::read_to_string(config_path()) {
         for line in txt.lines() {
-            if let Some(v) = line.strip_prefix("use_gpu=") {
-                cfg.use_gpu = v.trim() != "0";
+            if let Some(v) = line.strip_prefix("render_mode=") {
+                cfg.use_gpu = v.trim() == "gpu";
             } else if let Some(v) = line.strip_prefix("dark_oled=") {
-                cfg.dark_oled = v.trim() != "0";
+                cfg.dark_oled = v.trim() == "1";
             }
         }
     }
@@ -111,8 +112,8 @@ fn save_config(cfg: &Config) {
         let _ = fs::create_dir_all(parent);
     }
     let body = format!(
-        "use_gpu={}\ndark_oled={}\n",
-        if cfg.use_gpu { 1 } else { 0 },
+        "render_mode={}\ndark_oled={}\n",
+        if cfg.use_gpu { "gpu" } else { "sw" },
         if cfg.dark_oled { 1 } else { 0 }
     );
     let _ = fs::write(p, body);
@@ -259,7 +260,7 @@ fn normalize_url(input: &str) -> String {
     if !t.contains(' ') && t.contains('.') {
         return format!("https://{}", t);
     }
-    format!("https://lite.duckduckgo.com/lite/?q={}", url_encode(t))
+    format!("https://www.google.com/search?q={}", url_encode(t))
 }
 
 fn base_css() -> &'static str {
@@ -343,7 +344,7 @@ fn page_home(state: &SharedState) -> String {
 <body><div class="wrap">
 <h1>Navegador</h1>
 <form class="bar" action="/go" method="get">
-  <input type="text" name="q" placeholder="URL ou busca..." autocomplete="off">
+  <input type="text" name="q" placeholder="URL ou busca no Google..." autocomplete="off">
   <button type="submit">Ir</button>
 </form>
 <form class="bar" action="/yt" method="get">
@@ -354,7 +355,7 @@ fn page_home(state: &SharedState) -> String {
 <div class="grid">
   <a class="tile" href="https://m.youtube.com">YouTube<small>Site com JS</small></a>
   <a class="tile" href="/yt?q=lofi+beats">Videos<small>Player leve 360p</small></a>
-  <a class="tile" href="https://lite.duckduckgo.com/lite/">DuckDuckGo<small>Busca rapida</small></a>
+  <a class="tile" href="https://www.google.com/">Google<small>Pagina inicial</small></a>
   <a class="tile" href="https://pt.m.wikipedia.org">Wikipedia<small>Mobile</small></a>
   <a class="tile" href="https://news.ycombinator.com">Hacker News<small>Leitura</small></a>
   <a class="tile" href="https://github.com/vituxdxd/ai35g-linux">GitHub<small>ai35g-linux</small></a>
@@ -366,7 +367,7 @@ fn page_home(state: &SharedState) -> String {
     <a class="btn btn-sec" href="/stop-video">Parar video</a>
     <a class="btn btn-sec" href="/exit">Sair</a>
   </div>
-  <div class="note">Use "Videos" ou o botao YT na barra inferior para assistir em 360p com audio via GStreamer. Trocar GPU/Software vale ao reabrir o app.</div>
+  <div class="note">O modo Software exibe imagens e textos sem falhas do shader Mali-T820. Trocar Software/GPU vale ao reabrir o app.</div>
 </div>
 {hist}
 </div></body></html>"#,
@@ -375,9 +376,9 @@ fn page_home(state: &SharedState) -> String {
         gpu_cls = if cfg.use_gpu { "" } else { "btn-sec" },
         gpu_next = if cfg.use_gpu { 0 } else { 1 },
         gpu_lbl = if cfg.use_gpu {
-            "GPU: Panfrost"
+            "GPU: Panfrost (beta)"
         } else {
-            "Render: Software"
+            "Render: Software (estavel)"
         },
         hist = hist_html
     )
@@ -689,7 +690,7 @@ fn main() {
     let start_url = args
         .first()
         .map(|s| normalize_url(s))
-        .unwrap_or_else(|| HOME_URL.to_string());
+        .unwrap_or_else(|| DEFAULT_START_URL.to_string());
 
     let cfg = load_config();
     let state = Arc::new(SharedState {

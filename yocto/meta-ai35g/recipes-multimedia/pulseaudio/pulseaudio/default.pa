@@ -2,6 +2,13 @@
 load-module module-native-protocol-unix
 load-module module-dbus-protocol
 
+load-module module-meego-parameters cache=0 directory=/var/lib/nemo-pulseaudio-parameters use_voice=false
+load-module module-meego-mainvolume virtual_stream=true
+
+load-module module-stream-restore-nemo restore_device=no restore_volume=yes restore_muted=no route_table=/etc/pulse/x-maemo-route.table fallback_table=/etc/pulse/x-maemo-stream-restore.table use_voice=false
+
+load-module module-match table=/etc/pulse/x-maemo-match.table key=application.name
+
 load-module module-alsa-sink device=hw:0,0 sink_name=speaker mmap=0 tsched=0 rate=48000 channels=1 format=s16le fragments=4 fragment_size=16320
 load-module module-alsa-source device=hw:0,0 source_name=mic mmap=0 tsched=0 rate=48000 channels=1 format=s16le
 
@@ -12,7 +19,6 @@ load-module module-bluetooth-policy
 .ifexists module-bluetooth-discover.so
 load-module module-bluetooth-discover
 .endif
-
 
 load-module module-device-restore
 load-module module-default-device-restore

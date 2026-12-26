@@ -1,5 +1,5 @@
 {
-  "shell_background_color_rgba": [0.0, 0.0, 0.0, 1.0],
+  "shell_background_color_rgba": [1.0, 1.0, 1.0, 1.0],
   "media_glvideo_enabled": true,
   "viewport_meta_enabled": true,
   "network_http_cache_enabled": true,
