@@ -482,18 +482,17 @@ fn spawn_video_player(state: &Arc<SharedState>, page_url: &str) -> String {
             "--socket-timeout",
             "15",
             "-f",
-            "18/best[height<=480][ext=mp4]/best[height<=480]/best",
+            "18/best[height<=480][vcodec^=avc1]/bestvideo[height<=360][vcodec^=avc1][protocol=https]+bestaudio[ext=m4a][protocol=https]/bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best",
             page_url,
         ])
         .output();
 
-    let stream_url = match out {
+    let urls: Vec<String> = match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string(),
+            .map(|l| l.trim().to_string())
+            .filter(|l| l.starts_with("http://") || l.starts_with("https://"))
+            .collect(),
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
             return format!("Erro ao resolver video: {}", err);
@@ -501,31 +500,67 @@ fn spawn_video_player(state: &Arc<SharedState>, page_url: &str) -> String {
         Err(e) => return format!("yt-dlp indisponivel: {}", e),
     };
 
-    if stream_url.is_empty()
-        || !(stream_url.starts_with("http://") || stream_url.starts_with("https://"))
-    {
+    if urls.is_empty() {
         return "Nao encontrei stream compativel para este video.".to_string();
     }
 
     let mut gst_cmd = Command::new("/usr/bin/gst-launch-1.0");
-    gst_cmd.args([
-        "-q",
-        "playbin3",
-        &format!("uri={}", stream_url),
-        "video-sink=waylandsink",
-        "audio-sink=pulsesink",
-    ]);
+    if urls.len() >= 2 {
+        gst_cmd.args([
+            "-q",
+            "uridecodebin3",
+            &format!("uri={}", urls[0]),
+            "!",
+            "queue",
+            "max-size-time=2000000000",
+            "!",
+            "videoconvert",
+            "!",
+            "waylandsink",
+            "uridecodebin3",
+            &format!("uri={}", urls[1]),
+            "!",
+            "queue",
+            "max-size-time=2000000000",
+            "!",
+            "audioconvert",
+            "!",
+            "audioresample",
+            "!",
+            "pulsesink",
+        ]);
+    } else {
+        gst_cmd.args([
+            "-q",
+            "playbin3",
+            &format!("uri={}", urls[0]),
+            "video-sink=waylandsink",
+            "audio-sink=pulsesink",
+        ]);
+    }
     ensure_session_env(&mut gst_cmd);
+    let err_stdio = fs::File::create("/tmp/ai35g-gst.log")
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     let child = gst_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(err_stdio)
         .spawn();
 
     match child {
-        Ok(c) => {
+        Ok(mut c) => {
+            thread::sleep(Duration::from_millis(400));
+            if let Ok(Some(st)) = c.try_wait() {
+                let err = fs::read_to_string("/tmp/ai35g-gst.log").unwrap_or_default();
+                let short: String = err.trim().chars().take(240).collect();
+                return format!("GStreamer saiu cedo ({}) [{} URLs]: {}", st, urls.len(), short);
+            }
             *state.video.lock().unwrap() = Some(c);
-            "Reproduzindo via GStreamer (360p/480p). Toque em Parar video para voltar.".to_string()
+            format!(
+                "Reproduzindo via GStreamer ({} stream(s)). Toque em Parar video para voltar.",
+                urls.len()
+            )
         }
         Err(e) => format!("Falha ao abrir gst-launch-1.0: {}", e),
     }
