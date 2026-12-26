@@ -84,17 +84,16 @@ mount -t tmpfs tmpfs /rootfs/run
 # Persist early boot log inside the rootfs (ext4) before switch_root.
 dmesg > /rootfs/tmp/k74-rootfs-pre.log 2>/dev/null || true
 
-# Remove stale disarm flags from previous boots (rootfs /tmp persists on
-# ext4, userdata /sdcard persists on F2FS).
-rm -f /rootfs/tmp/adb_ok /tmp/adb_ok /sdcard/adb_ok
-
-# Robust watchdog: static helper runs from the initramfs root (before
-# switch_root, its root does not change).  It pre-opens /dev/mmcblk0p4 and
-# /proc/sysrq-trigger, waits 120 s and then checks /sdcard/adb_ok (old-root
-# view of userdata; from the booted rootfs the same file is
-# /mnt/sdcard/adb_ok).  Without the flag it writes the BCB boot-recovery and
-# reboots to TWRP using the reboot(2) syscall.
-/wd 120 /sdcard/adb_ok &
+# Opt-in boot watchdog: only arm /wd when /sdcard/.ai35g-test-boot exists
+# (created before flashing experimental kernels, removed once verified).
+# Normal boots never auto-reboot into TWRP.
+if [ -f /sdcard/.ai35g-test-boot ]; then
+	rm -f /rootfs/tmp/adb_ok /tmp/adb_ok /sdcard/adb_ok
+	say "test-boot flag present; arming 120 s /wd watchdog"
+	/wd 120 /sdcard/adb_ok &
+else
+	say "normal boot; /wd watchdog disabled"
+fi
 
 # Drop the temporary debug mounts of the initramfs before switching root.
 umount /sys/kernel/debug 2>/dev/null || true
