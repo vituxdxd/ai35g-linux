@@ -1,0 +1,4081 @@
+From d4cb55abd38be46b32b577e8c5a81d1343b1dcf8 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:17:00 +0000
+Subject: [PATCH] ai35g: add clean-room SharkLE VSP V4L2 stateful H.264 decoder
+ (v114-v122)
+
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts    |   18 +
+ arch/arm64/configs/ai35g.config               |   13 +
+ drivers/media/platform/Kconfig                |    1 +
+ drivers/media/platform/Makefile               |    1 +
+ drivers/media/platform/sprd/Kconfig           |   14 +
+ drivers/media/platform/sprd/Makefile          |    4 +
+ drivers/media/platform/sprd/ai35g_vsp.h       |  430 +++++
+ drivers/media/platform/sprd/ai35g_vsp_cabac.c |  348 ++++
+ drivers/media/platform/sprd/ai35g_vsp_drv.c   |  928 ++++++++++
+ drivers/media/platform/sprd/ai35g_vsp_h264.c  | 1644 +++++++++++++++++
+ drivers/media/platform/sprd/ai35g_vsp_hw.c    |  563 ++++++
+ 11 files changed, 3964 insertions(+)
+ create mode 100644 drivers/media/platform/sprd/Kconfig
+ create mode 100644 drivers/media/platform/sprd/Makefile
+ create mode 100644 drivers/media/platform/sprd/ai35g_vsp.h
+ create mode 100644 drivers/media/platform/sprd/ai35g_vsp_cabac.c
+ create mode 100644 drivers/media/platform/sprd/ai35g_vsp_drv.c
+ create mode 100644 drivers/media/platform/sprd/ai35g_vsp_h264.c
+ create mode 100644 drivers/media/platform/sprd/ai35g_vsp_hw.c
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index 36fee0c86..cecb660b8 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -10,6 +10,7 @@
+ #include <dt-bindings/thermal/thermal.h>
+ #include <dt-bindings/input/linux-event-codes.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/clock/sprd,sc9832e-clk.h>
+ #include "sc9832e.dtsi"
+ 
+ / {
+@@ -499,3 +500,20 @@ vddsim2_ctl: regulator-vddsim2 {
+ 		vout-supply = <&vddsim2>;
+ 	};
+ };
++
++/ {
++	vsp: video-codec@21900000 {
++		compatible = "sprd,sharkle-vsp";
++		reg = <0x0 0x21900000 0x0 0xc000>;
++		interrupts = <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&aonapb_gate CLK_MM_VSP_EB>,
++			 <&apahb_gate VSP_EB>,
++			 <&ap_clk CLK_VSP>;
++		clock-names = "mm_eb", "ahb_eb", "vsp";
++		assigned-clocks = <&ap_clk CLK_VSP>;
++		assigned-clock-parents = <&pll CLK_TWPLL_307M2>;
++		sprd,syscon-ap-ahb = <&ap_ahb_regs>;
++		sprd,syscon-pmu-apb = <&pmu_apb_regs>;
++		status = "okay";
++	};
++};
+diff --git a/arch/arm64/configs/ai35g.config b/arch/arm64/configs/ai35g.config
+index 291d2b69f..f86c18f67 100644
+--- a/arch/arm64/configs/ai35g.config
++++ b/arch/arm64/configs/ai35g.config
+@@ -113,3 +113,16 @@ CONFIG_LOGO_LINUX_CLUT224=y
+ # CONFIG_FB_SIMPLE is not set
+ CONFIG_USB_SPRD_DMA=y
+ CONFIG_BATTERY_SC2721=y
++
++# UNISOC SharkLE VSP H.264 decoder & CMA sizing (96 MiB for ~2 GiB RAM)
++CONFIG_CMA_SIZE_MBYTES=128
++CONFIG_MEDIA_SUPPORT=y
++CONFIG_MEDIA_SUPPORT_FILTER=y
++CONFIG_MEDIA_PLATFORM_SUPPORT=y
++CONFIG_V4L_PLATFORM_DRIVERS=y
++CONFIG_VIDEO_DEV=y
++CONFIG_V4L2_MEM2MEM_DEV=y
++CONFIG_VIDEOBUF2_CORE=y
++CONFIG_VIDEOBUF2_V4L2=y
++CONFIG_VIDEOBUF2_DMA_CONTIG=y
++CONFIG_VIDEO_SPRD_AI35G_VSP=y
+diff --git a/drivers/media/platform/Kconfig b/drivers/media/platform/Kconfig
+index 2c7699b66..b44e42d05 100644
+--- a/drivers/media/platform/Kconfig
++++ b/drivers/media/platform/Kconfig
+@@ -86,6 +86,7 @@ source "drivers/media/platform/raspberrypi/Kconfig"
+ source "drivers/media/platform/renesas/Kconfig"
+ source "drivers/media/platform/rockchip/Kconfig"
+ source "drivers/media/platform/samsung/Kconfig"
++source "drivers/media/platform/sprd/Kconfig"
+ source "drivers/media/platform/st/Kconfig"
+ source "drivers/media/platform/sunxi/Kconfig"
+ source "drivers/media/platform/synopsys/Kconfig"
+diff --git a/drivers/media/platform/Makefile b/drivers/media/platform/Makefile
+index d47c47d81..da3642731 100644
+--- a/drivers/media/platform/Makefile
++++ b/drivers/media/platform/Makefile
+@@ -29,6 +29,7 @@ obj-y += raspberrypi/
+ obj-y += renesas/
+ obj-y += rockchip/
+ obj-y += samsung/
++obj-y += sprd/
+ obj-y += st/
+ obj-y += sunxi/
+ obj-y += synopsys/
+diff --git a/drivers/media/platform/sprd/Kconfig b/drivers/media/platform/sprd/Kconfig
+new file mode 100644
+index 000000000..c99947a86
+--- /dev/null
++++ b/drivers/media/platform/sprd/Kconfig
+@@ -0,0 +1,14 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config VIDEO_SPRD_AI35G_VSP
++	tristate "UNISOC SharkLE / SC9832E VSP hardware video decoder"
++	depends on ARCH_SPRD || COMPILE_TEST
++	depends on VIDEO_DEV && HAS_DMA
++	select VIDEOBUF2_DMA_CONTIG
++	select V4L2_MEM2MEM_DEV
++	help
++	  Support for the UNISOC SharkLE / SC9832E / SL8541E Video Signal
++	  Processor (VSP) hardware H.264 decoder block.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called ai35g_vsp.
+diff --git a/drivers/media/platform/sprd/Makefile b/drivers/media/platform/sprd/Makefile
+new file mode 100644
+index 000000000..ffb1c7a30
+--- /dev/null
++++ b/drivers/media/platform/sprd/Makefile
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++ai35g_vsp-objs := ai35g_vsp_drv.o ai35g_vsp_hw.o ai35g_vsp_h264.o ai35g_vsp_cabac.o
++obj-$(CONFIG_VIDEO_SPRD_AI35G_VSP) += ai35g_vsp.o
+diff --git a/drivers/media/platform/sprd/ai35g_vsp.h b/drivers/media/platform/sprd/ai35g_vsp.h
+new file mode 100644
+index 000000000..8634e5915
+--- /dev/null
++++ b/drivers/media/platform/sprd/ai35g_vsp.h
+@@ -0,0 +1,430 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * UNISOC SharkLE / SC9832E VSP stateful V4L2 M2M H.264 decoder driver (ai35g)
++ */
++
++#ifndef _AI35G_VSP_H_
++#define _AI35G_VSP_H_
++
++#include <linux/clk.h>
++#include <linux/completion.h>
++#include <linux/dcache.h>
++#include <linux/device.h>
++#include <linux/io.h>
++#include <linux/list.h>
++#include <linux/mutex.h>
++#include <linux/regmap.h>
++#include <linux/spinlock.h>
++#include <linux/types.h>
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fh.h>
++#include <media/v4l2-mem2mem.h>
++#include <media/videobuf2-v4l2.h>
++
++/* AP AHB syscon (0x20e00000) */
++#define REG_AP_AHB_AHB_RST		0x0004
++#define MASK_AP_AHB_VSP_SOFT_RST	BIT(13)
++
++/* PMU APB syscon (0x402b0000) */
++#define REG_PMU_APB_PD_MM_TOP_CFG	0x001c
++#define MASK_PD_MM_TOP_AUTO_SHUTDOWN	BIT(24)
++#define MASK_PD_MM_TOP_FORCE_SHUTDOWN	BIT(25)
++#define REG_PMU_APB_PWR_STATUS3_DBG	0x010c
++#define MASK_PD_MM_TOP_STATE		0x7c00
++
++/* VSP top / ARM control registers (base + 0x0000) */
++#define VSP_ARM_RST			0x0000
++#define VSP_ARM_RST_STS			0x0004
++#define VSP_ARM_INT_STS			0x0010
++#define VSP_ARM_INT_MASK		0x0014
++#define VSP_ARM_INT_CLR			0x0018
++#define VSP_ARM_INT_RAW			0x001c
++#define VSP_ARM_INT_VSP			BIT(2)
++
++/* VSP global / H.264 registers (base + 0x1000) */
++#define VSP_INT_STS			0x1000
++#define VSP_INT_MASK			0x1004
++#define VSP_INT_CLR			0x1008
++#define VSP_INT_RAW			0x100c
++#define VSP_INT_BSM_OVF			BIT(0)
++#define VSP_INT_DONE			BIT(2)
++#define VSP_INT_PPA_DONE		BIT(3)
++#define VSP_INT_VLD_ERR			BIT(4)
++#define VSP_INT_TIMEOUT			BIT(5)
++#define VSP_INT_MMU_VA_OOR_RD		BIT(10)
++#define VSP_INT_MMU_VA_OOR_WR		BIT(11)
++#define VSP_INT_MMU_INV_RD		BIT(12)
++#define VSP_INT_MMU_INV_WR		BIT(13)
++#define VSP_INT_ERR_MASK		(VSP_INT_BSM_OVF | VSP_INT_VLD_ERR | \
++					 VSP_INT_TIMEOUT | VSP_INT_MMU_VA_OOR_RD | \
++					 VSP_INT_MMU_VA_OOR_WR | VSP_INT_MMU_INV_RD | \
++					 VSP_INT_MMU_INV_WR)
++
++#define VSP_CFG0			0x1010
++#define VSP_CFG1			0x1014
++#define VSP_GLB_CFG2			0x1020
++#define VSP_PIC_SIZE_IN_MBS		0x1024
++#define VSP_START			0x1028
++#define VSP_SLICE_CTRL			0x1030
++#define VSP_FRAME_CTRL			0x1034
++#define VSP_SLICE_INFO0			0x103c
++#define VSP_SLICE_BS_LEN		0x1040
++#define VSP_SLICE_INFO1			0x1044
++#define VSP_SLICE_INFO2			0x1048
++#define VSP_SLICE_INFO3			0x104c
++#define VSP_SLICE_POC			0x1050
++#define VSP_BS_BUF_START		0x1060
++#define VSP_BS_BUF_END			0x1064
++#define VSP_REF_LIST0_0			0x1068
++#define VSP_LAST_MB			0x1100
++#define VSP_MMU_CFG			0x1140
++#define VSP_MMU_EN			BIT(0)
++#define VSP_MMU_CLK_GATE		BIT(1)
++#define VSP_MMU_VAOUT_BYPASS		BIT(4)
++
++#define VSP_REF_L0_POC_BASE		0x1200
++#define VSP_REF_L1_POC_BASE		0x1240
++#define VSP_REF_LT_MASK			0x1280
++#define VSP_PRED_WEIGHT			0x1284
++#define VSP_PRED_WEIGHT_L0_BASE		0x1288
++#define VSP_PRED_WEIGHT_L1_BASE		0x1308
++#define VSP_SCALING_MAT_BASE		0x1400
++#define VSP_SCALING_MAT_END		0x1580
++
++#define VSP_REC_Y			0x1800
++#define VSP_REC_UV			0x1804
++#define VSP_REC_COLMV			0x1808
++#define VSP_HUFF_TAB_TOKEN		0x180c
++#define VSP_L0_Y_BASE			0x1880
++#define VSP_L1_Y_BASE			0x18c0
++#define VSP_L0_UV_BASE			0x1900
++#define VSP_L1_UV_BASE			0x1940
++#define VSP_L0_COLMV_BASE		0x1980
++#define VSP_L1_COLMV_BASE		0x19c0
++
++/* BSM (bitstream manager) registers (base + 0x8000) */
++#define VSP_BSM_LEN			0x8000
++#define VSP_BSM_OFF			0x8004
++#define VSP_BSM_CMD			0x8008
++#define VSP_BSM_BITS			0x8010
++#define VSP_BSM_NALU_LEN_MAX		0x8014
++#define VSP_BSM_STS			0x8018
++#define VSP_BSM_STS2			0x801c
++#define VSP_BSM_RDY			0x8020
++#define VSP_BSM_VLD_CMD			0x8024
++#define VSP_BSM_VLD_VAL			0x8028
++#define VSP_BSM_CONSUMED		0x8034
++
++#define VSP_BSM_STS_BUSY		BIT(27)
++#define VSP_BSM_STS2_FOUND		BIT(2)
++#define VSP_BSM_RDY_BIT			BIT(0)
++
++#define VSP_CLK_RATE_HZ			307200000UL
++
++/* Internal VSP slice type enum confirmed from libomx_avcdec_hw_sprd.so */
++#define VSP_SLICE_I			0
++#define VSP_SLICE_P			1
++#define VSP_SLICE_B			2
++
++#define AI35G_VSP_MIN_W			64
++#define AI35G_VSP_MIN_H			64
++#define AI35G_VSP_MAX_W			1920
++#define AI35G_VSP_MAX_H			1088
++#define AI35G_VSP_DEF_W			640
++#define AI35G_VSP_DEF_H			480
++#define AI35G_VSP_OUT_BUF_SIZE		(1024 * 1024)
++#define AI35G_VSP_MAX_SPS		32
++#define AI35G_VSP_MAX_PPS		256
++#define AI35G_VSP_DPB_SIZE		16
++#define AI35G_VSP_MAX_CAP_BUFS		32
++
++struct ai35g_h264_sps {
++	bool valid;
++	u8 profile_idc;
++	u8 level_idc;
++	u8 sps_id;
++	u8 chroma_format_idc;
++	u8 bit_depth_luma_minus8;
++	u8 bit_depth_chroma_minus8;
++	u8 log2_max_frame_num;
++	u8 pic_order_cnt_type;
++	u8 log2_max_pic_order_cnt_lsb;
++	u8 delta_pic_order_always_zero_flag;
++	s32 offset_for_non_ref_pic;
++	s32 offset_for_top_to_bottom_field;
++	u8 num_ref_frames_in_pic_order_cnt_cycle;
++	s32 offset_for_ref_frame[256];
++	u8 max_num_ref_frames;
++	bool frame_mbs_only_flag;
++	bool direct_8x8_inference_flag;
++	bool scaling_matrix_present;
++	u8 scaling_list_4x4[6][16];
++	u8 scaling_list_8x8[2][64];
++	u8 scaling_4x4_present;
++	u8 scaling_8x8_present;
++	u8 scaling_4x4_default;
++	u8 scaling_8x8_default;
++	u32 width_mbs;
++	u32 height_mbs;
++	u32 coded_width;
++	u32 coded_height;
++	u32 crop_left;
++	u32 crop_top;
++	u32 crop_width;
++	u32 crop_height;
++};
++
++struct ai35g_h264_pps {
++	bool valid;
++	u8 pps_id;
++	u8 sps_id;
++	bool entropy_coding_mode_flag;
++	bool bottom_field_pic_order_in_frame_present_flag;
++	u8 num_ref_idx_l0_default_active_minus1;
++	u8 num_ref_idx_l1_default_active_minus1;
++	bool weighted_pred_flag;
++	u8 weighted_bipred_idc;
++	s8 pic_init_qp_minus26;
++	s8 pic_init_qs_minus26;
++	s8 chroma_qp_index_offset;
++	s8 second_chroma_qp_index_offset;
++	bool deblocking_filter_control_present_flag;
++	bool constrained_intra_pred_flag;
++	bool redundant_pic_cnt_present_flag;
++	bool transform_8x8_mode_flag;
++	bool scaling_matrix_present;
++	u8 scaling_list_4x4[6][16];
++	u8 scaling_list_8x8[2][64];
++	u8 scaling_4x4_present;
++	u8 scaling_8x8_present;
++	u8 scaling_4x4_default;
++	u8 scaling_8x8_default;
++};
++
++struct ai35g_h264_mmco {
++	u8 opcode;
++	u32 arg1;
++	u32 arg2;
++};
++
++struct ai35g_h264_ref_mod {
++	u8 idc;
++	u32 val;
++};
++
++struct ai35g_h264_slice {
++	u8 nal_unit_type;
++	u8 nal_ref_idc;
++	bool is_idr;
++	u32 first_mb_in_slice;
++	u8 slice_type_raw;
++	u8 vsp_slice_type; /* VSP_SLICE_I / P / B */
++	u8 pps_id;
++	u32 frame_num;
++	u32 idr_pic_id;
++	u32 pic_order_cnt_lsb;
++	s32 delta_pic_order_cnt_bottom;
++	s32 delta_pic_order_cnt[2];
++	u8 redundant_pic_cnt;
++	bool direct_spatial_mv_pred_flag;
++	u8 num_ref_idx_l0_active;
++	u8 num_ref_idx_l1_active;
++	u8 cabac_init_idc;
++	s32 slice_qp;
++	u8 disable_deblocking_filter_idc;
++	s8 slice_alpha_c0_offset; /* div2 * 2 */
++	s8 slice_beta_offset;     /* div2 * 2 */
++	u8 luma_log2_weight_denom;
++	u8 chroma_log2_weight_denom;
++	s16 weight_l0[16][3];
++	s16 offset_l0[16][3];
++	s16 weight_l1[16][3];
++	s16 offset_l1[16][3];
++	bool no_output_of_prior_pics_flag;
++	bool long_term_reference_flag;
++	bool adaptive_ref_pic_marking_mode_flag;
++	struct ai35g_h264_mmco mmco[16];
++	u8 num_mmco;
++	bool ref_mod_l0_flag;
++	struct ai35g_h264_ref_mod ref_mod_l0[16];
++	u8 num_ref_mod_l0;
++	bool ref_mod_l1_flag;
++	struct ai35g_h264_ref_mod ref_mod_l1[16];
++	u8 num_ref_mod_l1;
++	u32 hdr_bits; /* total bits incl. 8-bit NAL header */
++};
++
++struct ai35g_cap_slot {
++	struct vb2_v4l2_buffer *vb;
++	dma_addr_t y_pa;
++	dma_addr_t uv_pa;
++	int ref_count;
++	bool held_in_driver;
++	struct list_head free_node;
++};
++
++struct ai35g_dpb_entry {
++	bool used;
++	u8 slot_idx;
++	bool is_ref;
++	bool is_long_term;
++	bool output_needed;
++	struct ai35g_cap_slot *cap;
++	void *colmv_va;
++	dma_addr_t colmv_pa;
++	s32 poc;
++	u32 frame_num;
++	s32 frame_num_wrap;
++	s32 pic_num;
++	u32 long_term_frame_idx;
++	u64 timestamp;
++	u32 field;
++	bool keyframe;
++};
++
++struct ai35g_vsp_dev {
++	struct device *dev;
++	void __iomem *base;
++	int irq;
++
++	struct clk *clk_mm_eb;
++	struct clk *clk_ahb_eb;
++	struct clk *clk_vsp;
++
++	struct regmap *ap_ahb;
++	struct regmap *pmu_apb;
++
++	struct v4l2_device v4l2_dev;
++	struct v4l2_m2m_dev *m2m_dev;
++	struct video_device vdev;
++
++	/* Shared CAVLC token table DMA buffer (276 bytes in 512-byte slot) */
++	void *huff_va;
++	dma_addr_t huff_pa;
++
++	struct mutex hw_lock;
++	spinlock_t irq_lock;
++	struct completion frame_done;
++
++	bool powered;
++	u32 mmu_cfg;
++	u32 bs_mode;
++	u32 last_int_raw;
++	u32 last_arm_raw;
++	u32 last_mb;
++	u32 irq_count;
++	u32 last_bsm_hdr;
++	u32 last_consumed;
++	u32 last_elapsed_us;
++	int last_selftest_rc;
++	char last_chroma_fmt[16];
++	u8 last_y[16];
++	u8 last_uv[16];
++	u64 frames_decoded;
++	u64 decode_errors;
++	u32 last_w;
++	u32 last_h;
++	u8 last_profile;
++
++	struct dentry *dbg_dir;
++};
++
++struct ai35g_vsp_ctx {
++	struct v4l2_fh fh;
++	struct ai35g_vsp_dev *vsp;
++	struct v4l2_ctrl_handler ctrl_hdl;
++	struct v4l2_ctrl *ctrl_min_cap;
++
++	struct mutex lock;
++
++	/* Negotiated formats */
++	u32 out_w, out_h, out_sizeimage;
++	u32 cap_w, cap_h, cap_stride, cap_sizeimage;
++	u32 crop_left, crop_top, crop_w, crop_h;
++	bool src_change_sent;
++	bool awaiting_cap_reconf;
++	bool draining;
++	bool eos_sent;
++	u32 sequence_out;
++	u32 sequence_cap;
++	enum v4l2_colorspace colorspace;
++	enum v4l2_ycbcr_encoding ycbcr_enc;
++	enum v4l2_quantization quantization;
++	enum v4l2_xfer_func xfer_func;
++
++	/* H.264 parser & DPB state */
++	struct ai35g_h264_sps sps[AI35G_VSP_MAX_SPS];
++	struct ai35g_h264_pps pps[AI35G_VSP_MAX_PPS];
++	int active_sps_id;
++	int active_pps_id;
++	u32 max_dpb_frames;
++	s32 prev_poc_msb;
++	u32 prev_poc_lsb;
++	u32 prev_frame_num;
++	s32 prev_frame_num_offset;
++	u32 max_long_term_frame_idx;
++	bool has_idr;
++	bool need_new_pic_cap;
++	struct ai35g_dpb_entry dpb[AI35G_VSP_DPB_SIZE];
++	struct ai35g_dpb_entry *cur_pic;
++
++	/* Per-context colMV DMA pool & bitstream bounce DMA buffer */
++	void *colmv_pool_va;
++	dma_addr_t colmv_pool_pa;
++	size_t colmv_slot_size;
++	size_t colmv_pool_size;
++
++	void *bs_va;
++	dma_addr_t bs_pa;
++	size_t bs_size;
++
++	/* Zero-copy CAPTURE slot tracking */
++	struct ai35g_cap_slot cap_slots[AI35G_VSP_MAX_CAP_BUFS];
++	struct list_head free_cap_list;
++	spinlock_t cap_lock;
++
++	/* Pending OUTPUT buffer holding the frame that triggered SOURCE_CHANGE */
++	struct vb2_v4l2_buffer *pending_src;
++};
++
++/* ai35g_vsp_hw.c */
++int ai35g_vsp_hw_init_tables(struct ai35g_vsp_dev *vsp);
++void ai35g_vsp_hw_free_tables(struct ai35g_vsp_dev *vsp);
++int ai35g_vsp_power_on(struct ai35g_vsp_dev *vsp);
++void ai35g_vsp_power_off(struct ai35g_vsp_dev *vsp);
++int ai35g_vsp_reset(struct ai35g_vsp_dev *vsp);
++int ai35g_vsp_bsm_load_decode(struct ai35g_vsp_dev *vsp, dma_addr_t bs_dma,
++			      u32 bs_len, u32 off);
++int ai35g_vsp_bsm_read_bits(struct ai35g_vsp_dev *vsp, u32 nbits, u32 *out);
++int ai35g_vsp_bsm_skip_bits(struct ai35g_vsp_dev *vsp, u32 nbits);
++int ai35g_vsp_kick_and_wait(struct ai35g_vsp_dev *vsp, bool first_slice,
++			    u32 *out_int_raw, u32 *out_mb);
++int ai35g_vsp_selftest(struct ai35g_vsp_dev *vsp);
++irqreturn_t ai35g_vsp_irq_handler(int irq, void *data);
++void ai35g_vsp_debugfs_init(struct ai35g_vsp_dev *vsp);
++void ai35g_vsp_debugfs_remove(struct ai35g_vsp_dev *vsp);
++
++/* ai35g_vsp_cabac.c */
++void ai35g_vsp_init_cabac_ctx(struct ai35g_vsp_dev *vsp, int slice_type,
++			      int cabac_init_idc, int qp);
++
++/* ai35g_vsp_h264.c */
++void ai35g_h264_ctx_init(struct ai35g_vsp_ctx *ctx);
++void ai35g_h264_ctx_cleanup(struct ai35g_vsp_ctx *ctx);
++void ai35g_h264_reset_dpb(struct ai35g_vsp_ctx *ctx);
++int ai35g_h264_alloc_pools(struct ai35g_vsp_ctx *ctx);
++void ai35g_h264_free_pools(struct ai35g_vsp_ctx *ctx);
++int ai35g_h264_process_au(struct ai35g_vsp_ctx *ctx, const u8 *data, size_t len,
++			  u64 timestamp, bool *src_changed, bool *consumed);
++void ai35g_h264_drain_dpb(struct ai35g_vsp_ctx *ctx, bool eos_mark);
++struct ai35g_cap_slot *ai35g_vsp_acquire_cap_slot(struct ai35g_vsp_ctx *ctx);
++void ai35g_vsp_emit_cap_slot(struct ai35g_vsp_ctx *ctx,
++			     struct ai35g_cap_slot *slot,
++			     u64 timestamp, bool keyframe, bool last);
++void ai35g_vsp_release_cap_ref(struct ai35g_vsp_ctx *ctx,
++			       struct ai35g_cap_slot *slot);
++void ai35g_vsp_notify_source_change(struct ai35g_vsp_ctx *ctx, bool need_reconf);
++
++#endif /* _AI35G_VSP_H_ */
+diff --git a/drivers/media/platform/sprd/ai35g_vsp_cabac.c b/drivers/media/platform/sprd/ai35g_vsp_cabac.c
+new file mode 100644
+index 000000000..0d87a4840
+--- /dev/null
++++ b/drivers/media/platform/sprd/ai35g_vsp_cabac.c
+@@ -0,0 +1,348 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * H.264 / AVC Table 9-11..9-23 CABAC context initialization mapped to
++ * the UNISOC SharkLE / SC9832E VSP hardware SRAM layout (0x1a00..0x1ecc).
++ */
++
++#include "ai35g_vsp.h"
++
++struct ai35g_cabac_ctx_init {
++	u16 hw_slot;
++	s8 m[4]; /* [0]=I, [1..3]=P/B cabac_init_idc 0..2 */
++	s8 n[4];
++};
++
++static const struct ai35g_cabac_ctx_init ai35g_cabac_table[] = {
++	{   0, {   20,    0,    0,    0 }, {  -15,   64,   64,   64 } },
++	{   1, {    2,    0,    0,    0 }, {   54,   64,   64,   64 } },
++	{   2, {    3,    0,    0,    0 }, {   74,   64,   64,   64 } },
++	{   3, {  -28,    0,    0,    0 }, {  127,   64,   64,   64 } },
++	{   4, {  -23,    0,    0,    0 }, {  104,   64,   64,   64 } },
++	{   5, {   -6,    0,    0,    0 }, {   53,   64,   64,   64 } },
++	{   6, {   -1,    0,    0,    0 }, {   54,   64,   64,   64 } },
++	{   7, {    7,    0,    0,    0 }, {   51,   64,   64,   64 } },
++	{   8, {   20,   23,   22,   29 }, {  -15,   33,   25,   16 } },
++	{   9, {    2,   23,   34,   25 }, {   54,    2,    0,    0 } },
++	{  10, {    3,   21,   16,   14 }, {   74,    0,    0,    0 } },
++	{  11, {    2,    1,   -2,  -10 }, {   54,    9,    9,   51 } },
++	{  12, {    3,    0,    4,   -3 }, {   74,   49,   41,   62 } },
++	{  13, {  -28,  -37,  -29,  -27 }, {  127,  118,  118,   99 } },
++	{  14, {  -23,    5,    2,   26 }, {  104,   57,   65,   16 } },
++	{  15, {   -6,  -13,   -6,   -4 }, {   53,   78,   71,   85 } },
++	{  16, {   -1,  -11,  -13,  -24 }, {   54,   65,   79,  102 } },
++	{  17, {    7,    1,    5,    5 }, {   51,   62,   52,   57 } },
++	{  18, {    0,   12,    9,    6 }, {   64,   49,   50,   57 } },
++	{  19, {    0,   -4,   -3,  -17 }, {   64,   73,   70,   73 } },
++	{  20, {    0,   17,   10,   14 }, {   64,   50,   54,   57 } },
++	{  21, {    0,   18,   26,   20 }, {   64,   64,   34,   40 } },
++	{  22, {    0,    9,   19,   20 }, {   64,   43,   22,   10 } },
++	{  23, {    0,   29,   40,   29 }, {   64,    0,    0,    0 } },
++	{  24, {    0,   26,   57,   54 }, {   64,   67,    2,    0 } },
++	{  25, {    0,   16,   41,   37 }, {   64,   90,   36,   42 } },
++	{  26, {    0,    9,   26,   12 }, {   64,  104,   69,   97 } },
++	{  27, {    0,  -46,  -45,  -32 }, {   64,  127,  127,  127 } },
++	{  28, {    0,  -20,  -15,  -22 }, {   64,  104,  101,  117 } },
++	{  29, {    0,    1,   -4,   -2 }, {   64,   67,   76,   74 } },
++	{  30, {    0,   -6,    6,   -6 }, {   64,   86,   69,   93 } },
++	{  31, {    0,  -17,  -13,  -14 }, {   64,   95,   90,   88 } },
++	{  32, {    0,   -6,    0,   -6 }, {   64,   61,   52,   44 } },
++	{  33, {    0,    9,    8,    4 }, {   64,   45,   43,   55 } },
++	{  34, {    0,   -3,   -2,  -11 }, {   64,   69,   69,   89 } },
++	{  35, {    0,   -6,   -5,  -15 }, {   64,   81,   82,  103 } },
++	{  36, {    0,  -11,  -10,  -21 }, {   64,   96,   96,  116 } },
++	{  37, {    0,    6,    2,   19 }, {   64,   55,   59,   57 } },
++	{  38, {    0,    7,    2,   20 }, {   64,   67,   75,   58 } },
++	{  39, {    0,   -5,   -3,    4 }, {   64,   86,   87,   84 } },
++	{  40, {    0,    2,   -3,    6 }, {   64,   88,  100,   96 } },
++	{  41, {    0,    0,    1,    1 }, {   64,   58,   56,   63 } },
++	{  42, {    0,   -3,   -3,   -5 }, {   64,   76,   74,   85 } },
++	{  43, {    0,  -10,   -6,  -13 }, {   64,   94,   85,  106 } },
++	{  44, {    0,    5,    0,    5 }, {   64,   54,   59,   63 } },
++	{  45, {    0,    4,   -3,    6 }, {   64,   69,   81,   75 } },
++	{  46, {    0,   -3,   -7,   -3 }, {   64,   81,   86,   90 } },
++	{  47, {    0,    0,   -5,   -1 }, {   64,   88,   95,  101 } },
++	{  48, {    0,   -7,   -1,    3 }, {   64,   67,   66,   55 } },
++	{  49, {    0,   -5,   -1,   -4 }, {   64,   74,   77,   79 } },
++	{  50, {    0,   -4,    1,   -2 }, {   64,   74,   70,   75 } },
++	{  51, {    0,   -5,   -2,  -12 }, {   64,   80,   86,   97 } },
++	{  52, {    0,   -7,   -5,   -7 }, {   64,   72,   72,   50 } },
++	{  53, {    0,    1,    0,    1 }, {   64,   58,   61,   60 } },
++	{  54, {    0,    0,    0,    0 }, {   41,   41,   41,   41 } },
++	{  55, {    0,    0,    0,    0 }, {   63,   63,   63,   63 } },
++	{  56, {    0,    0,    0,    0 }, {   63,   63,   63,   63 } },
++	{  57, {    0,    0,    0,    0 }, {   63,   63,   63,   63 } },
++	{  58, {   -9,   -9,   -9,   -9 }, {   83,   83,   83,   83 } },
++	{  59, {    4,    4,    4,    4 }, {   86,   86,   86,   86 } },
++	{  60, {    0,    0,    0,    0 }, {   97,   97,   97,   97 } },
++	{  61, {   -7,   -7,   -7,   -7 }, {   72,   72,   72,   72 } },
++	{  62, {   13,   13,   13,   13 }, {   41,   41,   41,   41 } },
++	{  63, {    3,    3,    3,    3 }, {   62,   62,   62,   62 } },
++	{  64, {    0,    0,   13,    7 }, {   11,   45,   15,   34 } },
++	{  65, {    1,   -4,    7,   -9 }, {   55,   78,   51,   88 } },
++	{  66, {    0,   -3,    2,  -20 }, {   69,   96,   80,  127 } },
++	{  67, {  -17,  -27,  -39,  -36 }, {  127,  126,  127,  127 } },
++	{  68, {  -13,  -28,  -18,  -17 }, {  102,   98,   91,   91 } },
++	{  69, {    0,  -25,  -17,  -14 }, {   82,  101,   96,   95 } },
++	{  70, {   -7,  -23,  -26,  -25 }, {   74,   67,   81,   84 } },
++	{  71, {  -21,  -28,  -35,  -25 }, {  107,   82,   98,   86 } },
++	{  72, {  -27,  -20,  -24,  -12 }, {  127,   94,  102,   89 } },
++	{  73, {  -31,  -16,  -23,  -17 }, {  127,   83,   97,   91 } },
++	{  74, {  -24,  -22,  -27,  -31 }, {  127,  110,  119,  127 } },
++	{  75, {  -18,  -21,  -24,  -14 }, {   95,   91,   99,   76 } },
++	{  76, {  -27,  -18,  -21,  -18 }, {  127,  102,  110,  103 } },
++	{  77, {  -21,  -13,  -18,  -13 }, {  114,   93,  102,   90 } },
++	{  78, {  -30,  -29,  -36,  -37 }, {  127,  127,  127,  127 } },
++	{  79, {  -17,   -7,    0,   11 }, {  123,   92,   80,   80 } },
++	{  80, {  -12,   -5,   -5,    5 }, {  115,   89,   89,   76 } },
++	{  81, {  -16,   -7,   -7,    2 }, {  122,   96,   94,   84 } },
++	{  82, {  -11,  -13,   -4,    5 }, {  115,  108,   92,   78 } },
++	{  83, {  -12,   -3,    0,   -6 }, {   63,   46,   39,   55 } },
++	{  84, {   -2,   -1,    0,    4 }, {   68,   65,   65,   61 } },
++	{  85, {  -15,   -1,  -15,  -14 }, {   84,   57,   84,   83 } },
++	{  86, {  -13,   -9,  -35,  -37 }, {  104,   93,  127,  127 } },
++	{  87, {   -3,   -3,   -2,   -5 }, {   70,   74,   73,   79 } },
++	{  88, {   -8,   -9,  -12,  -11 }, {   93,   92,  104,  104 } },
++	{  89, {  -10,   -8,   -9,  -11 }, {   90,   87,   91,   91 } },
++	{  90, {  -30,  -23,  -31,  -30 }, {  127,  126,  127,  127 } },
++	{  91, {   -1,    5,    3,    0 }, {   74,   54,   55,   65 } },
++	{  92, {   -6,    6,    7,   -2 }, {   97,   60,   56,   79 } },
++	{  93, {   -7,    6,    7,    0 }, {   91,   59,   55,   72 } },
++	{  94, {  -20,    6,    8,   -4 }, {  127,   69,   61,   92 } },
++	{  95, {   -4,   -1,   -3,   -6 }, {   56,   48,   53,   56 } },
++	{  96, {   -5,    0,    0,    3 }, {   82,   68,   68,   68 } },
++	{  97, {   -7,   -4,   -7,   -8 }, {   76,   69,   74,   71 } },
++	{  98, {  -22,   -8,   -9,  -13 }, {  125,   88,   88,   98 } },
++	{  99, {   -7,   -2,  -13,   -4 }, {   93,   85,  103,   86 } },
++	{ 100, {  -11,   -6,  -13,  -12 }, {   87,   78,   91,   88 } },
++	{ 101, {   -3,   -1,   -9,   -5 }, {   77,   75,   89,   82 } },
++	{ 102, {   -5,   -7,  -14,   -3 }, {   71,   77,   92,   72 } },
++	{ 103, {   -4,    2,   -8,   -4 }, {   63,   54,   76,   67 } },
++	{ 104, {   -4,    5,  -12,   -8 }, {   68,   50,   87,   72 } },
++	{ 105, {  -12,   -3,  -23,  -16 }, {   84,   68,  110,   89 } },
++	{ 106, {   -7,    1,  -24,   -9 }, {   62,   50,  105,   69 } },
++	{ 107, {   -7,    6,  -10,   -1 }, {   65,   42,   78,   59 } },
++	{ 108, {    8,   -4,  -20,    5 }, {   61,   81,  112,   66 } },
++	{ 109, {    5,    1,  -17,    4 }, {   56,   63,   99,   57 } },
++	{ 110, {   -2,   -4,  -78,   -4 }, {   66,   70,  127,   71 } },
++	{ 111, {    1,    0,  -70,   -2 }, {   64,   67,  127,   71 } },
++	{ 112, {    0,    2,  -50,    2 }, {   61,   57,  127,   58 } },
++	{ 113, {   -2,   -2,  -46,   -1 }, {   78,   76,  127,   74 } },
++	{ 114, {    1,   11,   -4,   -4 }, {   50,   35,   66,   44 } },
++	{ 115, {    7,    4,   -5,   -1 }, {   52,   64,   78,   69 } },
++	{ 116, {   10,    1,   -4,    0 }, {   35,   61,   71,   62 } },
++	{ 117, {    0,   11,   -8,   -7 }, {   44,   35,   72,   51 } },
++	{ 118, {   11,   18,    2,   -4 }, {   38,   25,   59,   47 } },
++	{ 119, {    1,   12,   -1,   -6 }, {   45,   24,   55,   42 } },
++	{ 120, {    0,   13,   -7,   -3 }, {   46,   29,   70,   41 } },
++	{ 121, {    5,   13,   -6,   -6 }, {   44,   36,   75,   53 } },
++	{ 122, {   31,  -10,   -8,    8 }, {   17,   93,   89,   76 } },
++	{ 123, {    1,   -7,  -34,   -9 }, {   51,   73,  119,   78 } },
++	{ 124, {    7,   -2,   -3,  -11 }, {   50,   73,   75,   83 } },
++	{ 125, {   28,   13,   32,    9 }, {   19,   46,   20,   52 } },
++	{ 126, {   16,    9,   30,    0 }, {   33,   49,   22,   67 } },
++	{ 127, {   14,   -7,  -44,   -5 }, {   62,  100,  127,   90 } },
++	{ 128, {  -13,    9,    0,    1 }, {  108,   53,   54,   67 } },
++	{ 129, {  -15,    2,   -5,  -15 }, {  100,   53,   61,   72 } },
++	{ 130, {  -13,    5,    0,   -5 }, {  101,   53,   58,   75 } },
++	{ 131, {  -13,   -2,   -1,   -8 }, {   91,   61,   60,   80 } },
++	{ 132, {  -12,    0,   -3,  -21 }, {   94,   56,   61,   83 } },
++	{ 133, {  -10,    0,   -8,  -21 }, {   88,   56,   67,   64 } },
++	{ 134, {  -16,  -13,  -25,  -13 }, {   84,   63,   84,   31 } },
++	{ 135, {  -10,   -5,  -14,  -25 }, {   86,   60,   74,   64 } },
++	{ 136, {   -7,   -1,   -5,  -29 }, {   83,   62,   65,   94 } },
++	{ 137, {  -13,    4,    5,    9 }, {   87,   57,   52,   75 } },
++	{ 138, {  -19,   -6,    2,   17 }, {   94,   69,   57,   63 } },
++	{ 139, {    1,    4,    0,   -8 }, {   70,   57,   61,   74 } },
++	{ 140, {    0,   14,   -9,   -5 }, {   72,   39,   69,   35 } },
++	{ 141, {   -5,    4,  -11,   -2 }, {   74,   51,   70,   27 } },
++	{ 142, {   18,   13,   18,   13 }, {   59,   68,   55,   91 } },
++	{ 143, {   -8,    3,   -4,    3 }, {  102,   64,   71,   65 } },
++	{ 144, {  -15,    1,    0,   -7 }, {  100,   61,   58,   69 } },
++	{ 145, {    0,    9,    7,    8 }, {   95,   63,   61,   77 } },
++	{ 146, {   -4,    7,    9,  -10 }, {   75,   50,   41,   66 } },
++	{ 147, {    2,   16,   18,    3 }, {   72,   39,   25,   62 } },
++	{ 148, {  -11,    5,    9,   -3 }, {   75,   44,   32,   68 } },
++	{ 149, {   -3,    4,    5,  -20 }, {   71,   52,   43,   81 } },
++	{ 150, {   15,   11,    9,    0 }, {   46,   48,   47,   30 } },
++	{ 151, {  -13,   -5,    0,    1 }, {   69,   60,   44,    7 } },
++	{ 152, {    0,   -1,    0,   -3 }, {   62,   59,   51,   23 } },
++	{ 153, {    0,    0,    2,  -21 }, {   65,   59,   46,   74 } },
++	{ 154, {   21,   22,   19,   16 }, {   37,   33,   38,   66 } },
++	{ 155, {  -15,    5,   -4,  -23 }, {   72,   44,   66,  124 } },
++	{ 156, {    9,   14,   15,   17 }, {   57,   43,   38,   37 } },
++	{ 157, {   16,   -1,   12,   44 }, {   54,   78,   42,  -18 } },
++	{ 158, {    0,    0,    9,   50 }, {   62,   60,   34,  -34 } },
++	{ 159, {   12,    9,    0,  -22 }, {   72,   69,   89,  127 } },
++	{ 160, {   24,   11,    4,    4 }, {    0,   28,   45,   39 } },
++	{ 161, {   15,    2,   10,    0 }, {    9,   40,   28,   42 } },
++	{ 162, {    8,    3,   10,    7 }, {   25,   44,   31,   34 } },
++	{ 163, {   13,    0,   33,   11 }, {   18,   49,  -11,   29 } },
++	{ 164, {   15,    0,   52,    8 }, {    9,   46,  -43,   31 } },
++	{ 165, {   13,    2,   18,    6 }, {   19,   44,   15,   37 } },
++	{ 166, {   10,    2,   28,    7 }, {   37,   51,    0,   42 } },
++	{ 167, {   12,    0,   35,    3 }, {   18,   47,  -22,   40 } },
++	{ 168, {    6,    4,   38,    8 }, {   29,   39,  -25,   33 } },
++	{ 169, {   20,    2,   34,   13 }, {   33,   62,    0,   43 } },
++	{ 170, {   15,    6,   39,   13 }, {   30,   46,  -18,   36 } },
++	{ 171, {    4,    0,   32,    4 }, {   45,   54,  -12,   47 } },
++	{ 172, {    1,    3,  102,    3 }, {   58,   54,  -94,   55 } },
++	{ 173, {    0,    2,    0,    2 }, {   62,   58,    0,   58 } },
++	{ 174, {    7,    4,   56,    6 }, {   61,   63,  -15,   60 } },
++	{ 175, {   12,    6,   33,    8 }, {   38,   51,   -4,   44 } },
++	{ 176, {   11,    6,   29,   11 }, {   45,   57,   10,   44 } },
++	{ 177, {   15,    7,   37,   14 }, {   39,   53,   -5,   42 } },
++	{ 178, {   11,    6,   51,    7 }, {   42,   52,  -29,   48 } },
++	{ 179, {   13,    6,   39,    4 }, {   44,   55,   -9,   56 } },
++	{ 180, {   16,   11,   52,    4 }, {   45,   45,  -34,   52 } },
++	{ 181, {   12,   14,   69,   13 }, {   41,   36,  -58,   37 } },
++	{ 182, {   10,    8,   67,    9 }, {   49,   53,  -63,   49 } },
++	{ 183, {   30,   -1,   44,   19 }, {   34,   82,   -5,   58 } },
++	{ 184, {   18,    7,   32,   10 }, {   42,   55,    7,   48 } },
++	{ 185, {   10,   -3,   55,   12 }, {   55,   78,  -29,   45 } },
++	{ 186, {   17,   15,   32,    0 }, {   51,   46,    1,   69 } },
++	{ 187, {   17,   22,    0,   20 }, {   46,   31,    0,   33 } },
++	{ 188, {    0,   -1,   27,    8 }, {   89,   84,   36,   63 } },
++	{ 189, {   26,   25,   33,   35 }, {  -19,    7,  -25,  -18 } },
++	{ 190, {   22,   30,   34,   33 }, {  -17,   -7,  -30,  -25 } },
++	{ 191, {   26,   28,   36,   28 }, {  -17,    3,  -28,   -3 } },
++	{ 192, {   30,   28,   38,   24 }, {  -25,    4,  -28,   10 } },
++	{ 193, {   28,   32,   38,   27 }, {  -20,    0,  -27,    0 } },
++	{ 194, {   33,   34,   34,   34 }, {  -23,   -1,  -18,  -14 } },
++	{ 195, {   37,   30,   35,   52 }, {  -27,    6,  -16,  -44 } },
++	{ 196, {   33,   30,   34,   39 }, {  -23,    6,  -14,  -24 } },
++	{ 197, {   40,   32,   32,   19 }, {  -28,    9,   -8,   17 } },
++	{ 198, {   38,   31,   37,   31 }, {  -17,   19,   -6,   25 } },
++	{ 199, {   33,   26,   35,   36 }, {  -11,   27,    0,   29 } },
++	{ 200, {   40,   26,   30,   24 }, {  -15,   30,   10,   33 } },
++	{ 201, {   41,   37,   28,   34 }, {   -6,   20,   18,   15 } },
++	{ 202, {   38,   28,   26,   30 }, {    1,   34,   25,   20 } },
++	{ 203, {   41,   17,   29,   22 }, {   17,   70,   41,   73 } },
++	{ 204, {   30,    1,    0,   20 }, {   -6,   67,   75,   34 } },
++	{ 205, {   27,    5,    2,   19 }, {    3,   59,   72,   31 } },
++	{ 206, {   26,    9,    8,   27 }, {   22,   67,   77,   44 } },
++	{ 207, {   37,   16,   14,   19 }, {  -16,   30,   35,   16 } },
++	{ 208, {   35,   18,   18,   15 }, {   -4,   32,   31,   36 } },
++	{ 209, {   38,   18,   17,   15 }, {   -8,   35,   35,   36 } },
++	{ 210, {   38,   22,   21,   21 }, {   -3,   29,   30,   28 } },
++	{ 211, {   37,   24,   17,   25 }, {    3,   31,   45,   21 } },
++	{ 212, {   38,   23,   20,   30 }, {    5,   38,   42,   20 } },
++	{ 213, {   42,   18,   18,   31 }, {    0,   43,   45,   12 } },
++	{ 214, {   35,   20,   27,   27 }, {   16,   41,   26,   16 } },
++	{ 215, {   39,   11,   16,   24 }, {   22,   63,   54,   42 } },
++	{ 216, {   14,    9,    7,    0 }, {   48,   59,   66,   93 } },
++	{ 217, {   27,    9,   16,   14 }, {   37,   64,   56,   56 } },
++	{ 218, {   21,   -1,   11,   15 }, {   60,   94,   73,   57 } },
++	{ 219, {   12,   -2,   10,   26 }, {   68,   89,   67,   38 } },
++	{ 220, {    2,   -9,  -10,  -24 }, {   97,  108,  116,  127 } },
++	{ 221, {   -3,   -6,  -23,  -24 }, {   71,   76,  112,  115 } },
++	{ 222, {   -6,   -2,  -15,  -22 }, {   42,   44,   71,   82 } },
++	{ 223, {   -5,    0,   -7,   -9 }, {   50,   45,   61,   62 } },
++	{ 224, {   -3,    0,    0,    0 }, {   54,   52,   53,   53 } },
++	{ 225, {   -2,   -3,   -5,    0 }, {   62,   64,   66,   59 } },
++	{ 226, {    0,   -2,  -11,  -14 }, {   58,   59,   77,   85 } },
++	{ 227, {    1,   -4,   -9,  -13 }, {   63,   70,   80,   89 } },
++	{ 228, {   -2,   -4,   -9,  -13 }, {   72,   75,   84,   94 } },
++	{ 229, {   -1,   -8,  -10,  -11 }, {   74,   82,   87,   92 } },
++	{ 230, {   -9,  -17,  -34,  -29 }, {   91,  102,  127,  127 } },
++	{ 231, {   -5,   -9,  -21,  -21 }, {   67,   77,  101,  100 } },
++	{ 232, {   -5,    3,   -3,  -14 }, {   27,   24,   39,   57 } },
++	{ 233, {   -3,    0,   -5,  -12 }, {   39,   42,   53,   67 } },
++	{ 234, {   -2,    0,   -7,  -11 }, {   44,   48,   61,   71 } },
++	{ 235, {    0,    0,  -11,  -10 }, {   46,   55,   75,   77 } },
++	{ 236, {  -16,   -6,  -15,  -21 }, {   64,   59,   77,   85 } },
++	{ 237, {   -8,   -7,  -17,  -16 }, {   68,   71,   91,   88 } },
++	{ 238, {  -10,  -12,  -25,  -23 }, {   78,   83,  107,  104 } },
++	{ 239, {   -6,  -11,  -25,  -15 }, {   77,   87,  111,   98 } },
++	{ 240, {  -10,  -30,  -28,  -37 }, {   86,  119,  122,  127 } },
++	{ 241, {  -12,    1,  -11,  -10 }, {   92,   58,   76,   82 } },
++	{ 242, {  -15,   -3,  -10,   -8 }, {   55,   29,   44,   48 } },
++	{ 243, {  -10,   -1,  -10,   -8 }, {   60,   36,   52,   61 } },
++	{ 244, {   -6,    1,  -10,   -8 }, {   62,   38,   57,   66 } },
++	{ 245, {   -4,    2,   -9,   -7 }, {   65,   43,   58,   70 } },
++	{ 246, {  -12,   -6,  -16,  -14 }, {   73,   55,   72,   75 } },
++	{ 247, {   -8,    0,   -7,  -10 }, {   76,   58,   69,   79 } },
++	{ 248, {   -7,    0,   -4,   -9 }, {   80,   64,   69,   83 } },
++	{ 249, {   -9,   -3,   -5,  -12 }, {   88,   74,   74,   92 } },
++	{ 250, {  -17,  -10,   -9,  -18 }, {  110,   90,   86,  108 } },
++	{ 251, {  -11,    0,    2,   -4 }, {   97,   70,   66,   79 } },
++	{ 252, {  -20,   -4,   -9,  -22 }, {   84,   29,   34,   69 } },
++	{ 253, {  -11,    5,    1,  -16 }, {   79,   31,   32,   75 } },
++	{ 254, {   -6,    7,   11,   -2 }, {   73,   42,   31,   58 } },
++	{ 255, {   -4,    1,    5,    1 }, {   74,   59,   52,   58 } },
++	{ 256, {  -13,   -2,   -2,  -13 }, {   86,   58,   55,   78 } },
++	{ 257, {  -13,   -3,   -2,   -9 }, {   96,   72,   67,   83 } },
++	{ 258, {  -11,   -3,    0,   -4 }, {   97,   81,   73,   81 } },
++	{ 259, {  -19,  -11,   -8,  -13 }, {  117,   97,   89,   99 } },
++	{ 260, {   -8,    0,    3,  -13 }, {   78,   58,   52,   81 } },
++	{ 261, {   -5,    8,    7,   -6 }, {   33,    5,    4,   38 } },
++	{ 262, {   -4,   10,   10,  -13 }, {   48,   14,    8,   62 } },
++	{ 263, {   -2,   14,   17,   -6 }, {   53,   18,    8,   58 } },
++	{ 264, {   -3,   13,   16,   -2 }, {   62,   27,   19,   59 } },
++	{ 265, {  -13,    2,    3,  -16 }, {   71,   40,   37,   73 } },
++	{ 266, {  -10,    0,   -1,  -10 }, {   79,   58,   61,   76 } },
++	{ 267, {  -12,   -3,   -5,  -13 }, {   86,   70,   73,   86 } },
++	{ 268, {  -13,   -6,   -1,   -9 }, {   90,   79,   70,   83 } },
++	{ 269, {  -14,   -8,   -4,  -10 }, {   97,   85,   78,   87 } },
++	{ 271, {   31,   12,   25,   21 }, {   21,   40,   32,   33 } },
++	{ 272, {   31,   11,   21,   19 }, {   31,   51,   49,   50 } },
++	{ 273, {   25,   14,   21,   17 }, {   50,   59,   54,   61 } },
++	{ 274, {  -17,   -4,   -5,   -3 }, {  120,   79,   85,   78 } },
++	{ 275, {  -20,   -7,   -6,   -8 }, {  112,   71,   81,   74 } },
++	{ 276, {  -18,   -5,  -10,   -9 }, {  114,   69,   77,   72 } },
++	{ 277, {  -11,   -9,   -7,  -10 }, {   85,   70,   81,   72 } },
++	{ 278, {  -15,   -8,  -17,  -18 }, {   92,   66,   80,   75 } },
++	{ 279, {  -14,  -10,  -18,  -12 }, {   89,   68,   73,   71 } },
++	{ 280, {  -26,  -19,   -4,  -11 }, {   71,   73,   74,   63 } },
++	{ 281, {  -15,  -12,  -10,   -5 }, {   81,   69,   83,   70 } },
++	{ 282, {  -14,  -16,   -9,  -17 }, {   80,   70,   71,   75 } },
++	{ 283, {    0,  -15,   -9,  -14 }, {   68,   67,   67,   72 } },
++	{ 284, {  -14,  -20,   -1,  -16 }, {   70,   62,   61,   67 } },
++	{ 285, {  -24,  -19,   -8,   -8 }, {   56,   70,   66,   53 } },
++	{ 286, {  -23,  -16,  -14,  -14 }, {   68,   66,   66,   59 } },
++	{ 287, {  -24,  -22,    0,   -9 }, {   50,   65,   59,   52 } },
++	{ 288, {  -11,  -20,    2,  -11 }, {   74,   63,   59,   68 } },
++	{ 289, {   23,    9,   17,    9 }, {  -13,   -2,  -10,   -2 } },
++	{ 290, {   26,   26,   32,   30 }, {  -13,   -9,  -13,  -10 } },
++	{ 291, {   40,   33,   42,   31 }, {  -15,   -9,   -9,   -4 } },
++	{ 292, {   49,   39,   49,   33 }, {  -14,   -7,   -5,   -1 } },
++	{ 293, {   44,   41,   53,   33 }, {    3,   -2,    0,    7 } },
++	{ 294, {   45,   45,   64,   31 }, {    6,    3,    3,   12 } },
++	{ 295, {   44,   49,   68,   37 }, {   34,    9,   10,   23 } },
++	{ 296, {   33,   45,   66,   31 }, {   54,   27,   27,   38 } },
++	{ 297, {   19,   36,   47,   20 }, {   82,   59,   57,   64 } },
++	{ 298, {   -3,   -6,   -5,   -9 }, {   75,   66,   71,   71 } },
++	{ 299, {   -1,   -7,    0,   -7 }, {   23,   35,   24,   37 } },
++	{ 300, {    1,   -7,   -1,   -8 }, {   34,   42,   36,   44 } },
++	{ 301, {    1,   -8,   -2,  -11 }, {   43,   45,   42,   49 } },
++	{ 302, {    0,   -5,   -2,  -10 }, {   54,   48,   52,   56 } },
++	{ 303, {   -2,  -12,   -9,  -12 }, {   55,   56,   57,   59 } },
++	{ 304, {    0,   -6,   -6,   -8 }, {   61,   60,   63,   63 } },
++	{ 305, {    1,   -5,   -4,   -9 }, {   64,   62,   65,   67 } },
++	{ 306, {    0,   -8,   -4,   -6 }, {   68,   66,   67,   68 } },
++	{ 307, {   -9,   -8,   -7,  -10 }, {   92,   76,   82,   79 } },
++};
++
++static inline u32 ai35g_cabac_init_state(int m, int n, int qp)
++{
++	int pre = clamp(((m * qp) >> 4) + n, 1, 126);
++
++	return pre < 64 ? (u32)((63 - pre) << 1) : (u32)(((pre - 64) << 1) | 1);
++}
++
++void ai35g_vsp_init_cabac_ctx(struct ai35g_vsp_dev *vsp, int slice_type,
++			      int cabac_init_idc, int qp)
++{
++	int idx = (slice_type == VSP_SLICE_I) ? 0 : (1 + clamp(cabac_init_idc, 0, 2));
++	size_t i;
++
++	qp = clamp(qp, 0, 51);
++	for (i = 0; i < ARRAY_SIZE(ai35g_cabac_table); i++) {
++		const struct ai35g_cabac_ctx_init *e = &ai35g_cabac_table[i];
++		u32 st = ai35g_cabac_init_state(e->m[idx], e->n[idx], qp);
++
++		writel_relaxed(st, vsp->base + 0x1a00 + (u32)e->hw_slot * 4);
++	}
++	/* Match SharkLE init_contexts epilogue (0x873c..0x8744) */
++	writel_relaxed(0, vsp->base + 0x1e38);
++	writel_relaxed(0x44, vsp->base + VSP_GLB_CFG2);
++}
+diff --git a/drivers/media/platform/sprd/ai35g_vsp_drv.c b/drivers/media/platform/sprd/ai35g_vsp_drv.c
+new file mode 100644
+index 000000000..a215f9655
+--- /dev/null
++++ b/drivers/media/platform/sprd/ai35g_vsp_drv.c
+@@ -0,0 +1,928 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * UNISOC SharkLE / SC9832E VSP stateful V4L2 M2M H.264 decoder (/dev/video0).
++ *
++ * Implements the Linux V4L2 stateful decoder specification:
++ *   - OUTPUT:  V4L2_PIX_FMT_H264 (Annex-B), MMAP / DMABUF
++ *   - CAPTURE: V4L2_PIX_FMT_NV12 (single-planar), MMAP / DMABUF + EXPBUF
++ *   - Events:  V4L2_EVENT_SOURCE_CHANGE, V4L2_EVENT_EOS
++ *   - Cmds:    V4L2_DEC_CMD_STOP / START
++ *   - Crop:    VIDIOC_G_SELECTION (COMPOSE / COMPOSE_DEFAULT / COMPOSE_BOUNDS)
++ */
++
++#include <linux/clk.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-event.h>
++#include <media/v4l2-ioctl.h>
++#include <media/v4l2-mem2mem.h>
++#include <media/videobuf2-dma-contig.h>
++
++#include "ai35g_vsp.h"
++
++static inline struct ai35g_vsp_ctx *fh_to_ctx(struct v4l2_fh *fh)
++{
++	return container_of(fh, struct ai35g_vsp_ctx, fh);
++}
++
++/* ---------------- Zero-Copy CAPTURE Slot Helpers ---------------- */
++
++static void cap_slot_reset(struct ai35g_cap_slot *s)
++{
++	s->vb = NULL;
++	s->y_pa = 0;
++	s->uv_pa = 0;
++	s->ref_count = 0;
++	s->held_in_driver = false;
++	INIT_LIST_HEAD(&s->free_node);
++}
++
++static bool has_usable_cap_buf(struct ai35g_vsp_ctx *ctx)
++{
++	unsigned long flags;
++	bool ok;
++
++	spin_lock_irqsave(&ctx->cap_lock, flags);
++	ok = !list_empty(&ctx->free_cap_list);
++	spin_unlock_irqrestore(&ctx->cap_lock, flags);
++	if (ok)
++		return true;
++	return v4l2_m2m_num_dst_bufs_ready(ctx->fh.m2m_ctx) > 0;
++}
++
++struct ai35g_cap_slot *ai35g_vsp_acquire_cap_slot(struct ai35g_vsp_ctx *ctx)
++{
++	struct ai35g_cap_slot *slot = NULL;
++	struct vb2_v4l2_buffer *vb;
++	unsigned long flags;
++
++	spin_lock_irqsave(&ctx->cap_lock, flags);
++	if (!list_empty(&ctx->free_cap_list)) {
++		slot = list_first_entry(&ctx->free_cap_list,
++					struct ai35g_cap_slot, free_node);
++		list_del_init(&slot->free_node);
++		slot->held_in_driver = true;
++	}
++	spin_unlock_irqrestore(&ctx->cap_lock, flags);
++	if (slot)
++		return slot;
++
++	while ((vb = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx)) != NULL) {
++		u32 idx = vb->vb2_buf.index;
++
++		if (idx >= AI35G_VSP_MAX_CAP_BUFS)
++			continue;
++		slot = &ctx->cap_slots[idx];
++		slot->vb = vb;
++		slot->y_pa = vb2_dma_contig_plane_dma_addr(&vb->vb2_buf, 0);
++		slot->uv_pa = slot->y_pa + ctx->cap_stride * ctx->cap_h;
++		slot->held_in_driver = true;
++		if (slot->ref_count == 0)
++			return slot;
++		/* Still pinned in DPB; hold until DPB evicts it */
++	}
++	return NULL;
++}
++
++void ai35g_vsp_emit_cap_slot(struct ai35g_vsp_ctx *ctx,
++			     struct ai35g_cap_slot *slot,
++			     u64 timestamp, bool keyframe, bool last)
++{
++	struct vb2_v4l2_buffer *vb;
++
++	if (!slot || !slot->vb)
++		return;
++	vb = slot->vb;
++	slot->vb = NULL;
++	slot->held_in_driver = false;
++	vb->vb2_buf.timestamp = timestamp;
++	vb->sequence = ctx->sequence_cap++;
++	vb->field = V4L2_FIELD_NONE;
++	vb->flags = keyframe ? V4L2_BUF_FLAG_KEYFRAME : 0;
++	if (last)
++		vb->flags |= V4L2_BUF_FLAG_LAST;
++	vb2_set_plane_payload(&vb->vb2_buf, 0, ctx->cap_sizeimage);
++	v4l2_m2m_buf_done(vb, VB2_BUF_STATE_DONE);
++}
++
++void ai35g_vsp_release_cap_ref(struct ai35g_vsp_ctx *ctx,
++			       struct ai35g_cap_slot *slot)
++{
++	unsigned long flags;
++
++	if (!slot)
++		return;
++	spin_lock_irqsave(&ctx->cap_lock, flags);
++	if (slot->ref_count > 0)
++		slot->ref_count--;
++	if (slot->ref_count == 0 && slot->held_in_driver && slot->vb) {
++		list_add_tail(&slot->free_node, &ctx->free_cap_list);
++	}
++	spin_unlock_irqrestore(&ctx->cap_lock, flags);
++}
++
++void ai35g_vsp_notify_source_change(struct ai35g_vsp_ctx *ctx, bool need_reconf)
++{
++	static const struct v4l2_event ev = {
++		.type = V4L2_EVENT_SOURCE_CHANGE,
++		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
++	};
++	struct vb2_queue *cap_q = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
++						  V4L2_BUF_TYPE_VIDEO_CAPTURE);
++	u32 min_bufs = clamp_t(u32, ctx->max_dpb_frames + 3, 4, 16);
++
++	if (ctx->ctrl_min_cap)
++		v4l2_ctrl_s_ctrl(ctx->ctrl_min_cap, min_bufs);
++
++	ctx->src_change_sent = true;
++	if (!vb2_is_streaming(cap_q) || need_reconf)
++		ctx->awaiting_cap_reconf = true;
++
++	v4l2_event_queue_fh(&ctx->fh, &ev);
++}
++
++static void vsp_send_eos(struct ai35g_vsp_ctx *ctx)
++{
++	static const struct v4l2_event eos_ev = {
++		.type = V4L2_EVENT_EOS,
++	};
++
++	if (ctx->eos_sent)
++		return;
++	ctx->eos_sent = true;
++	v4l2_m2m_mark_stopped(ctx->fh.m2m_ctx);
++	v4l2_event_queue_fh(&ctx->fh, &eos_ev);
++}
++
++/* ---------------- M2M Callbacks ---------------- */
++
++static int vsp_job_ready(void *priv)
++{
++	struct ai35g_vsp_ctx *ctx = priv;
++	struct vb2_queue *cap_q = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
++						  V4L2_BUF_TYPE_VIDEO_CAPTURE);
++
++	if (ctx->draining && !ctx->eos_sent)
++		return 1;
++
++	if (ctx->awaiting_cap_reconf)
++		return 0;
++
++	if (ctx->pending_src)
++		return vb2_is_streaming(cap_q) && has_usable_cap_buf(ctx);
++
++	if (v4l2_m2m_num_src_bufs_ready(ctx->fh.m2m_ctx) == 0)
++		return 0;
++
++	if (!ctx->src_change_sent)
++		return 1; /* Allow SPS/PPS parsing before CAPTURE starts */
++
++	return vb2_is_streaming(cap_q) && has_usable_cap_buf(ctx);
++}
++
++static void vsp_device_run(void *priv)
++{
++	struct ai35g_vsp_ctx *ctx = priv;
++	struct vb2_v4l2_buffer *src;
++	struct vb2_queue *cap_q;
++	bool src_changed = false, consumed = true;
++	const u8 *data;
++	size_t len;
++	int ret;
++
++	cap_q = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE);
++
++	if (ctx->draining && !ctx->pending_src &&
++	    v4l2_m2m_num_src_bufs_ready(ctx->fh.m2m_ctx) == 0) {
++		if (vb2_is_streaming(cap_q))
++			ai35g_h264_drain_dpb(ctx, true);
++		vsp_send_eos(ctx);
++		v4l2_m2m_job_finish(ctx->vsp->m2m_dev, ctx->fh.m2m_ctx);
++		return;
++	}
++
++	if (ctx->pending_src) {
++		src = ctx->pending_src;
++		ctx->pending_src = NULL;
++	} else {
++		src = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
++	}
++	if (!src) {
++		v4l2_m2m_job_finish(ctx->vsp->m2m_dev, ctx->fh.m2m_ctx);
++		return;
++	}
++
++	data = vb2_plane_vaddr(&src->vb2_buf, 0);
++	len = vb2_get_plane_payload(&src->vb2_buf, 0);
++
++	if (!data || len == 0) {
++		v4l2_m2m_buf_done(src, VB2_BUF_STATE_DONE);
++		v4l2_m2m_job_finish(ctx->vsp->m2m_dev, ctx->fh.m2m_ctx);
++		return;
++	}
++
++	ret = ai35g_h264_process_au(ctx, data, len, src->vb2_buf.timestamp,
++				    &src_changed, &consumed);
++	if (!consumed) {
++		/* Hold buffer until CAPTURE is configured/available */
++		ctx->pending_src = src;
++	} else {
++		src->sequence = ctx->sequence_out++;
++		v4l2_m2m_buf_done(src, (ret == -ENOMEM) ?
++				  VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
++	}
++
++	if (ctx->draining && !ctx->pending_src &&
++	    v4l2_m2m_num_src_bufs_ready(ctx->fh.m2m_ctx) == 0) {
++		if (vb2_is_streaming(cap_q))
++			ai35g_h264_drain_dpb(ctx, true);
++		vsp_send_eos(ctx);
++	}
++
++	v4l2_m2m_job_finish(ctx->vsp->m2m_dev, ctx->fh.m2m_ctx);
++}
++
++static const struct v4l2_m2m_ops vsp_m2m_ops = {
++	.device_run = vsp_device_run,
++	.job_ready = vsp_job_ready,
++};
++
++/* ---------------- V4L2 IOCTLs ---------------- */
++
++static int vsp_querycap(struct file *file, void *priv, struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, "ai35g-vsp", sizeof(cap->driver));
++	strscpy(cap->card, "UNISOC SharkLE VSP H.264 Decoder", sizeof(cap->card));
++	snprintf(cap->bus_info, sizeof(cap->bus_info), "platform:21900000.video-codec");
++	return 0;
++}
++
++static int vsp_enum_fmt_out(struct file *file, void *priv, struct v4l2_fmtdesc *f)
++{
++	if (f->index != 0)
++		return -EINVAL;
++	f->pixelformat = V4L2_PIX_FMT_H264;
++	f->flags = V4L2_FMT_FLAG_COMPRESSED | V4L2_FMT_FLAG_DYN_RESOLUTION;
++	return 0;
++}
++
++static int vsp_enum_fmt_cap(struct file *file, void *priv, struct v4l2_fmtdesc *f)
++{
++	if (f->index != 0)
++		return -EINVAL;
++	f->pixelformat = V4L2_PIX_FMT_NV12;
++	return 0;
++}
++
++static int vsp_enum_framesizes(struct file *file, void *priv,
++			       struct v4l2_frmsizeenum *fsize)
++{
++	if (fsize->index != 0)
++		return -EINVAL;
++	if (fsize->pixel_format != V4L2_PIX_FMT_H264 &&
++	    fsize->pixel_format != V4L2_PIX_FMT_NV12)
++		return -EINVAL;
++	fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fsize->stepwise.min_width = AI35G_VSP_MIN_W;
++	fsize->stepwise.max_width = AI35G_VSP_MAX_W;
++	fsize->stepwise.step_width = 2;
++	fsize->stepwise.min_height = AI35G_VSP_MIN_H;
++	fsize->stepwise.max_height = AI35G_VSP_MAX_H;
++	fsize->stepwise.step_height = 2;
++	return 0;
++}
++
++static int vsp_g_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++
++	f->fmt.pix.width = ctx->out_w;
++	f->fmt.pix.height = ctx->out_h;
++	f->fmt.pix.pixelformat = V4L2_PIX_FMT_H264;
++	f->fmt.pix.field = V4L2_FIELD_NONE;
++	f->fmt.pix.bytesperline = 0;
++	f->fmt.pix.sizeimage = ctx->out_sizeimage;
++	f->fmt.pix.colorspace = ctx->colorspace;
++	f->fmt.pix.ycbcr_enc = ctx->ycbcr_enc;
++	f->fmt.pix.quantization = ctx->quantization;
++	f->fmt.pix.xfer_func = ctx->xfer_func;
++	return 0;
++}
++
++static int vsp_g_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++
++	f->fmt.pix.width = ctx->cap_w;
++	f->fmt.pix.height = ctx->cap_h;
++	f->fmt.pix.pixelformat = V4L2_PIX_FMT_NV12;
++	f->fmt.pix.field = V4L2_FIELD_NONE;
++	f->fmt.pix.bytesperline = ctx->cap_stride;
++	f->fmt.pix.sizeimage = ctx->cap_sizeimage;
++	f->fmt.pix.colorspace = ctx->colorspace;
++	f->fmt.pix.ycbcr_enc = ctx->ycbcr_enc;
++	f->fmt.pix.quantization = ctx->quantization;
++	f->fmt.pix.xfer_func = ctx->xfer_func;
++	return 0;
++}
++
++static int vsp_try_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
++{
++	f->fmt.pix.pixelformat = V4L2_PIX_FMT_H264;
++	f->fmt.pix.width = clamp_t(u32, f->fmt.pix.width, AI35G_VSP_MIN_W, AI35G_VSP_MAX_W);
++	f->fmt.pix.height = clamp_t(u32, f->fmt.pix.height, AI35G_VSP_MIN_H, AI35G_VSP_MAX_H);
++	f->fmt.pix.field = V4L2_FIELD_NONE;
++	f->fmt.pix.bytesperline = 0;
++	if (f->fmt.pix.sizeimage < 65536)
++		f->fmt.pix.sizeimage = AI35G_VSP_OUT_BUF_SIZE;
++	f->fmt.pix.sizeimage = min_t(u32, f->fmt.pix.sizeimage, AI35G_VSP_OUT_BUF_SIZE);
++	if (f->fmt.pix.colorspace == V4L2_COLORSPACE_DEFAULT ||
++	    f->fmt.pix.colorspace > V4L2_COLORSPACE_DCI_P3)
++		f->fmt.pix.colorspace = V4L2_COLORSPACE_REC709;
++	if (f->fmt.pix.ycbcr_enc > V4L2_YCBCR_ENC_SMPTE240M)
++		f->fmt.pix.ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	if (f->fmt.pix.quantization > V4L2_QUANTIZATION_LIM_RANGE)
++		f->fmt.pix.quantization = V4L2_QUANTIZATION_DEFAULT;
++	if (f->fmt.pix.xfer_func > V4L2_XFER_FUNC_SMPTE2084)
++		f->fmt.pix.xfer_func = V4L2_XFER_FUNC_DEFAULT;
++	return 0;
++}
++
++static int vsp_try_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++	u32 w = ctx->src_change_sent ? ctx->cap_w :
++		ALIGN(clamp_t(u32, f->fmt.pix.width, AI35G_VSP_MIN_W, AI35G_VSP_MAX_W), 16);
++	u32 h = ctx->src_change_sent ? ctx->cap_h :
++		ALIGN(clamp_t(u32, f->fmt.pix.height, AI35G_VSP_MIN_H, AI35G_VSP_MAX_H), 16);
++
++	f->fmt.pix.pixelformat = V4L2_PIX_FMT_NV12;
++	f->fmt.pix.width = w;
++	f->fmt.pix.height = h;
++	f->fmt.pix.field = V4L2_FIELD_NONE;
++	f->fmt.pix.bytesperline = w;
++	f->fmt.pix.sizeimage = w * h * 3 / 2;
++	f->fmt.pix.colorspace = ctx->colorspace;
++	f->fmt.pix.ycbcr_enc = ctx->ycbcr_enc;
++	f->fmt.pix.quantization = ctx->quantization;
++	f->fmt.pix.xfer_func = ctx->xfer_func;
++	return 0;
++}
++
++static int vsp_s_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++	struct vb2_queue *vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, f->type);
++	int ret;
++
++	if (vb2_is_busy(vq))
++		return -EBUSY;
++	ret = vsp_try_fmt_out(file, priv, f);
++	if (ret)
++		return ret;
++	ctx->out_w = f->fmt.pix.width;
++	ctx->out_h = f->fmt.pix.height;
++	ctx->out_sizeimage = f->fmt.pix.sizeimage;
++	ctx->colorspace = f->fmt.pix.colorspace;
++	ctx->ycbcr_enc = f->fmt.pix.ycbcr_enc;
++	ctx->quantization = f->fmt.pix.quantization;
++	ctx->xfer_func = f->fmt.pix.xfer_func;
++	if (!ctx->src_change_sent) {
++		ctx->cap_w = ALIGN(ctx->out_w, 16);
++		ctx->cap_h = ALIGN(ctx->out_h, 16);
++		ctx->cap_stride = ctx->cap_w;
++		ctx->cap_sizeimage = ctx->cap_stride * ctx->cap_h * 3 / 2;
++		ctx->crop_w = ctx->out_w;
++		ctx->crop_h = ctx->out_h;
++	}
++	return 0;
++}
++
++static int vsp_s_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++	struct vb2_queue *vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, f->type);
++	int ret;
++
++	if (vb2_is_busy(vq))
++		return -EBUSY;
++	ret = vsp_try_fmt_cap(file, priv, f);
++	if (ret)
++		return ret;
++	ctx->cap_w = f->fmt.pix.width;
++	ctx->cap_h = f->fmt.pix.height;
++	ctx->cap_stride = f->fmt.pix.bytesperline;
++	ctx->cap_sizeimage = f->fmt.pix.sizeimage;
++	return 0;
++}
++
++static int vsp_g_selection(struct file *file, void *priv, struct v4l2_selection *s)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++
++	if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
++		return -EINVAL;
++	switch (s->target) {
++	case V4L2_SEL_TGT_COMPOSE:
++	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
++	case V4L2_SEL_TGT_COMPOSE_PADDED:
++		s->r.left = ctx->crop_left;
++		s->r.top = ctx->crop_top;
++		s->r.width = ctx->crop_w;
++		s->r.height = ctx->crop_h;
++		return 0;
++	case V4L2_SEL_TGT_COMPOSE_BOUNDS:
++		s->r.left = 0;
++		s->r.top = 0;
++		s->r.width = ctx->cap_w;
++		s->r.height = ctx->cap_h;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int vsp_subscribe_event(struct v4l2_fh *fh,
++			       const struct v4l2_event_subscription *sub)
++{
++	switch (sub->type) {
++	case V4L2_EVENT_EOS:
++		return v4l2_event_subscribe(fh, sub, 0, NULL);
++	case V4L2_EVENT_SOURCE_CHANGE:
++		return v4l2_src_change_event_subscribe(fh, sub);
++	default:
++		return v4l2_ctrl_subscribe_event(fh, sub);
++	}
++}
++
++static int vsp_try_decoder_cmd(struct file *file, void *priv,
++			       struct v4l2_decoder_cmd *cmd)
++{
++	switch (cmd->cmd) {
++	case V4L2_DEC_CMD_STOP:
++		cmd->flags = 0;
++		cmd->stop.pts = 0;
++		return 0;
++	case V4L2_DEC_CMD_START:
++		cmd->flags = 0;
++		cmd->start.speed = 0;
++		cmd->start.format = V4L2_DEC_START_FMT_NONE;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int vsp_decoder_cmd(struct file *file, void *priv,
++			   struct v4l2_decoder_cmd *cmd)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++	struct vb2_queue *out_q = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
++						  V4L2_BUF_TYPE_VIDEO_OUTPUT);
++	struct vb2_queue *cap_q = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
++						  V4L2_BUF_TYPE_VIDEO_CAPTURE);
++	int ret;
++
++	ret = vsp_try_decoder_cmd(file, priv, cmd);
++	if (ret)
++		return ret;
++
++	mutex_lock(&ctx->lock);
++	if (cmd->cmd == V4L2_DEC_CMD_STOP) {
++		if (vb2_is_streaming(out_q)) {
++			ctx->draining = true;
++			ctx->eos_sent = false;
++			if (!ctx->pending_src &&
++			    v4l2_m2m_num_src_bufs_ready(ctx->fh.m2m_ctx) == 0) {
++				if (vb2_is_streaming(cap_q))
++					ai35g_h264_drain_dpb(ctx, true);
++				vsp_send_eos(ctx);
++			}
++		}
++	} else if (cmd->cmd == V4L2_DEC_CMD_START) {
++		ctx->draining = false;
++		ctx->eos_sent = false;
++		v4l2_m2m_clear_state(ctx->fh.m2m_ctx);
++		vb2_clear_last_buffer_dequeued(cap_q);
++	}
++	mutex_unlock(&ctx->lock);
++	v4l2_m2m_try_schedule(ctx->fh.m2m_ctx);
++	return 0;
++}
++
++static const struct v4l2_ioctl_ops vsp_ioctl_ops = {
++	.vidioc_querycap = vsp_querycap,
++	.vidioc_enum_fmt_vid_out = vsp_enum_fmt_out,
++	.vidioc_enum_fmt_vid_cap = vsp_enum_fmt_cap,
++	.vidioc_enum_framesizes = vsp_enum_framesizes,
++	.vidioc_g_fmt_vid_out = vsp_g_fmt_out,
++	.vidioc_g_fmt_vid_cap = vsp_g_fmt_cap,
++	.vidioc_try_fmt_vid_out = vsp_try_fmt_out,
++	.vidioc_try_fmt_vid_cap = vsp_try_fmt_cap,
++	.vidioc_s_fmt_vid_out = vsp_s_fmt_out,
++	.vidioc_s_fmt_vid_cap = vsp_s_fmt_cap,
++	.vidioc_g_selection = vsp_g_selection,
++
++	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
++	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
++	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
++	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
++	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
++	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
++	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
++	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
++	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
++
++	.vidioc_subscribe_event = vsp_subscribe_event,
++	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
++	.vidioc_try_decoder_cmd = vsp_try_decoder_cmd,
++	.vidioc_decoder_cmd = vsp_decoder_cmd,
++};
++
++/* ---------------- VB2 Queue Ops ---------------- */
++
++static int vsp_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
++			   unsigned int *nplanes, unsigned int sizes[],
++			   struct device *alloc_devs[])
++{
++	struct ai35g_vsp_ctx *ctx = vb2_get_drv_priv(vq);
++	u32 sz = V4L2_TYPE_IS_OUTPUT(vq->type) ? ctx->out_sizeimage : ctx->cap_sizeimage;
++
++	if (*nplanes)
++		return sizes[0] < sz ? -EINVAL : 0;
++
++	*nplanes = 1;
++	sizes[0] = sz;
++	if (!V4L2_TYPE_IS_OUTPUT(vq->type)) {
++		u32 min_b = clamp_t(u32, ctx->max_dpb_frames + 3, 4, 16);
++
++		if (*nbuffers < min_b)
++			*nbuffers = min_b;
++	}
++	return 0;
++}
++
++static int vsp_buf_prepare(struct vb2_buffer *vb)
++{
++	struct ai35g_vsp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	u32 sz = V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type) ?
++		 ctx->out_sizeimage : ctx->cap_sizeimage;
++
++	if (vb2_plane_size(vb, 0) < sz)
++		return -EINVAL;
++	if (!V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type))
++		vb2_set_plane_payload(vb, 0, sz);
++	return 0;
++}
++
++static void vsp_buf_queue(struct vb2_buffer *vb)
++{
++	struct ai35g_vsp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
++
++	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, vbuf);
++}
++
++static int vsp_start_streaming(struct vb2_queue *vq, unsigned int count)
++{
++	struct ai35g_vsp_ctx *ctx = vb2_get_drv_priv(vq);
++
++	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
++		ctx->sequence_out = 0;
++		ctx->draining = false;
++		ctx->eos_sent = false;
++		v4l2_m2m_clear_state(ctx->fh.m2m_ctx);
++	} else {
++		ctx->sequence_cap = 0;
++		ctx->awaiting_cap_reconf = false;
++		v4l2_m2m_try_schedule(ctx->fh.m2m_ctx);
++	}
++	return 0;
++}
++
++static void vsp_stop_streaming(struct vb2_queue *vq)
++{
++	struct ai35g_vsp_ctx *ctx = vb2_get_drv_priv(vq);
++	struct vb2_v4l2_buffer *vbuf;
++	unsigned long flags;
++	int i;
++
++	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
++		if (ctx->pending_src) {
++			v4l2_m2m_buf_done(ctx->pending_src, VB2_BUF_STATE_ERROR);
++			ctx->pending_src = NULL;
++		}
++		while ((vbuf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx)) != NULL)
++			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++		ctx->draining = false;
++		ctx->eos_sent = false;
++	} else {
++		ai35g_h264_reset_dpb(ctx);
++		spin_lock_irqsave(&ctx->cap_lock, flags);
++		INIT_LIST_HEAD(&ctx->free_cap_list);
++		for (i = 0; i < AI35G_VSP_MAX_CAP_BUFS; i++) {
++			struct ai35g_cap_slot *s = &ctx->cap_slots[i];
++
++			if (s->held_in_driver && s->vb)
++				v4l2_m2m_buf_done(s->vb, VB2_BUF_STATE_ERROR);
++			cap_slot_reset(s);
++		}
++		spin_unlock_irqrestore(&ctx->cap_lock, flags);
++		while ((vbuf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx)) != NULL)
++			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++	}
++}
++
++static const struct vb2_ops vsp_qops = {
++	.queue_setup = vsp_queue_setup,
++	.buf_prepare = vsp_buf_prepare,
++	.buf_queue = vsp_buf_queue,
++	.start_streaming = vsp_start_streaming,
++	.stop_streaming = vsp_stop_streaming,
++};
++
++static int vsp_queue_init(void *priv, struct vb2_queue *src_vq,
++			  struct vb2_queue *dst_vq)
++{
++	struct ai35g_vsp_ctx *ctx = priv;
++	int ret;
++
++	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	src_vq->drv_priv = ctx;
++	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
++	src_vq->ops = &vsp_qops;
++	src_vq->mem_ops = &vb2_dma_contig_memops;
++	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	src_vq->lock = &ctx->lock;
++	src_vq->dev = ctx->vsp->dev;
++	ret = vb2_queue_init(src_vq);
++	if (ret)
++		return ret;
++
++	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	dst_vq->drv_priv = ctx;
++	dst_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
++	dst_vq->ops = &vsp_qops;
++	dst_vq->mem_ops = &vb2_dma_contig_memops;
++	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	dst_vq->lock = &ctx->lock;
++	dst_vq->dev = ctx->vsp->dev;
++	return vb2_queue_init(dst_vq);
++}
++
++/* ---------------- File Ops ---------------- */
++
++static int vsp_open(struct file *file)
++{
++	struct ai35g_vsp_dev *vsp = video_drvdata(file);
++	struct ai35g_vsp_ctx *ctx;
++	int i, ret;
++
++	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++
++	ctx->vsp = vsp;
++	mutex_init(&ctx->lock);
++	spin_lock_init(&ctx->cap_lock);
++	INIT_LIST_HEAD(&ctx->free_cap_list);
++	for (i = 0; i < AI35G_VSP_MAX_CAP_BUFS; i++)
++		cap_slot_reset(&ctx->cap_slots[i]);
++
++	ctx->out_w = AI35G_VSP_DEF_W;
++	ctx->out_h = AI35G_VSP_DEF_H;
++	ctx->out_sizeimage = AI35G_VSP_OUT_BUF_SIZE;
++	ctx->cap_w = ALIGN(AI35G_VSP_DEF_W, 16);
++	ctx->cap_h = ALIGN(AI35G_VSP_DEF_H, 16);
++	ctx->cap_stride = ctx->cap_w;
++	ctx->cap_sizeimage = ctx->cap_stride * ctx->cap_h * 3 / 2;
++	ctx->crop_w = AI35G_VSP_DEF_W;
++	ctx->crop_h = AI35G_VSP_DEF_H;
++	ctx->colorspace = V4L2_COLORSPACE_REC709;
++	ctx->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	ctx->quantization = V4L2_QUANTIZATION_DEFAULT;
++	ctx->xfer_func = V4L2_XFER_FUNC_DEFAULT;
++	ai35g_h264_ctx_init(ctx);
++
++	v4l2_fh_init(&ctx->fh, video_devdata(file));
++	file->private_data = &ctx->fh;
++
++	v4l2_ctrl_handler_init(&ctx->ctrl_hdl, 1);
++	ctx->ctrl_min_cap = v4l2_ctrl_new_std(&ctx->ctrl_hdl, NULL,
++					      V4L2_CID_MIN_BUFFERS_FOR_CAPTURE,
++					      1, 16, 1, 6);
++	if (ctx->ctrl_hdl.error) {
++		ret = ctx->ctrl_hdl.error;
++		goto err_ctrl;
++	}
++	ctx->fh.ctrl_handler = &ctx->ctrl_hdl;
++
++	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(vsp->m2m_dev, ctx, vsp_queue_init);
++	if (IS_ERR(ctx->fh.m2m_ctx)) {
++		ret = PTR_ERR(ctx->fh.m2m_ctx);
++		goto err_ctrl;
++	}
++	ctx->fh.m2m_ctx->ignore_cap_streaming = true;
++	v4l2_m2m_set_src_buffered(ctx->fh.m2m_ctx, true);
++	v4l2_m2m_set_dst_buffered(ctx->fh.m2m_ctx, true);
++
++	v4l2_fh_add(&ctx->fh, file);
++	return 0;
++
++err_ctrl:
++	v4l2_ctrl_handler_free(&ctx->ctrl_hdl);
++	v4l2_fh_exit(&ctx->fh);
++	kfree(ctx);
++	return ret;
++}
++
++static int vsp_release(struct file *file)
++{
++	struct ai35g_vsp_ctx *ctx = fh_to_ctx(file->private_data);
++
++	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
++	ai35g_h264_ctx_cleanup(ctx);
++	v4l2_ctrl_handler_free(&ctx->ctrl_hdl);
++	v4l2_fh_del(&ctx->fh, file);
++	v4l2_fh_exit(&ctx->fh);
++	kfree(ctx);
++	return 0;
++}
++
++static const struct v4l2_file_operations vsp_fops = {
++	.owner = THIS_MODULE,
++	.open = vsp_open,
++	.release = vsp_release,
++	.poll = v4l2_m2m_fop_poll,
++	.unlocked_ioctl = video_ioctl2,
++	.mmap = v4l2_m2m_fop_mmap,
++};
++
++/* ---------------- Platform Driver ---------------- */
++
++static int ai35g_vsp_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct ai35g_vsp_dev *vsp;
++	struct video_device *vfd;
++	int ret;
++
++	vsp = devm_kzalloc(dev, sizeof(*vsp), GFP_KERNEL);
++	if (!vsp)
++		return -ENOMEM;
++
++	vsp->dev = dev;
++	vsp->mmu_cfg = VSP_MMU_EN | VSP_MMU_CLK_GATE | VSP_MMU_VAOUT_BYPASS;
++	vsp->bs_mode = BIT(0);
++	vsp->last_selftest_rc = -ENODATA;
++	strscpy(vsp->last_chroma_fmt, "NONE", sizeof(vsp->last_chroma_fmt));
++	mutex_init(&vsp->hw_lock);
++	spin_lock_init(&vsp->irq_lock);
++	init_completion(&vsp->frame_done);
++	platform_set_drvdata(pdev, vsp);
++
++	vsp->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(vsp->base))
++		return PTR_ERR(vsp->base);
++
++	vsp->irq = platform_get_irq(pdev, 0);
++	if (vsp->irq < 0)
++		return vsp->irq;
++
++	vsp->clk_mm_eb = devm_clk_get(dev, "mm_eb");
++	if (IS_ERR(vsp->clk_mm_eb))
++		return dev_err_probe(dev, PTR_ERR(vsp->clk_mm_eb), "mm_eb clk\n");
++
++	vsp->clk_ahb_eb = devm_clk_get(dev, "ahb_eb");
++	if (IS_ERR(vsp->clk_ahb_eb))
++		return dev_err_probe(dev, PTR_ERR(vsp->clk_ahb_eb), "ahb_eb clk\n");
++
++	vsp->clk_vsp = devm_clk_get(dev, "vsp");
++	if (IS_ERR(vsp->clk_vsp))
++		return dev_err_probe(dev, PTR_ERR(vsp->clk_vsp), "vsp clk\n");
++
++	vsp->ap_ahb = syscon_regmap_lookup_by_phandle(dev->of_node,
++						      "sprd,syscon-ap-ahb");
++	if (IS_ERR(vsp->ap_ahb))
++		return dev_err_probe(dev, PTR_ERR(vsp->ap_ahb), "ap-ahb syscon\n");
++
++	vsp->pmu_apb = syscon_regmap_lookup_by_phandle(dev->of_node,
++						       "sprd,syscon-pmu-apb");
++	if (IS_ERR(vsp->pmu_apb))
++		return dev_err_probe(dev, PTR_ERR(vsp->pmu_apb), "pmu-apb syscon\n");
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return dev_err_probe(dev, ret, "dma_set_mask 32-bit\n");
++
++	ret = ai35g_vsp_hw_init_tables(vsp);
++	if (ret)
++		return dev_err_probe(dev, ret, "init CAVLC table\n");
++
++	ret = devm_request_irq(dev, vsp->irq, ai35g_vsp_irq_handler, 0,
++			       dev_name(dev), vsp);
++	if (ret)
++		goto err_tables;
++
++	ret = v4l2_device_register(dev, &vsp->v4l2_dev);
++	if (ret)
++		goto err_tables;
++
++	vsp->m2m_dev = v4l2_m2m_init(&vsp_m2m_ops);
++	if (IS_ERR(vsp->m2m_dev)) {
++		ret = PTR_ERR(vsp->m2m_dev);
++		goto err_v4l2;
++	}
++
++	vfd = &vsp->vdev;
++	strscpy(vfd->name, "ai35g-vsp-dec", sizeof(vfd->name));
++	vfd->fops = &vsp_fops;
++	vfd->ioctl_ops = &vsp_ioctl_ops;
++	vfd->release = video_device_release_empty;
++	vfd->vfl_dir = VFL_DIR_M2M;
++	vfd->device_caps = V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING;
++	vfd->v4l2_dev = &vsp->v4l2_dev;
++	video_set_drvdata(vfd, vsp);
++
++	pm_runtime_set_autosuspend_delay(dev, 500);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_enable(dev);
++
++	ret = video_register_device(vfd, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		goto err_m2m;
++
++	ai35g_vsp_debugfs_init(vsp);
++	dev_info(dev, "UNISOC SharkLE VSP V4L2 M2M decoder registered as /dev/%s (irq=%d)\n",
++		 video_device_node_name(vfd), vsp->irq);
++	return 0;
++
++err_m2m:
++	pm_runtime_disable(dev);
++	v4l2_m2m_release(vsp->m2m_dev);
++err_v4l2:
++	v4l2_device_unregister(&vsp->v4l2_dev);
++err_tables:
++	ai35g_vsp_hw_free_tables(vsp);
++	return ret;
++}
++
++static void ai35g_vsp_remove(struct platform_device *pdev)
++{
++	struct ai35g_vsp_dev *vsp = platform_get_drvdata(pdev);
++
++	ai35g_vsp_debugfs_remove(vsp);
++	video_unregister_device(&vsp->vdev);
++	v4l2_m2m_release(vsp->m2m_dev);
++	v4l2_device_unregister(&vsp->v4l2_dev);
++	pm_runtime_disable(&pdev->dev);
++	ai35g_vsp_power_off(vsp);
++	ai35g_vsp_hw_free_tables(vsp);
++}
++
++static int __maybe_unused ai35g_vsp_runtime_resume(struct device *dev)
++{
++	return ai35g_vsp_power_on(dev_get_drvdata(dev));
++}
++
++static int __maybe_unused ai35g_vsp_runtime_suspend(struct device *dev)
++{
++	ai35g_vsp_power_off(dev_get_drvdata(dev));
++	return 0;
++}
++
++static const struct dev_pm_ops ai35g_vsp_pm_ops = {
++	SET_RUNTIME_PM_OPS(ai35g_vsp_runtime_suspend,
++			   ai35g_vsp_runtime_resume, NULL)
++};
++
++static const struct of_device_id ai35g_vsp_of_match[] = {
++	{ .compatible = "sprd,sharkle-vsp" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, ai35g_vsp_of_match);
++
++static struct platform_driver ai35g_vsp_driver = {
++	.probe = ai35g_vsp_probe,
++	.remove = ai35g_vsp_remove,
++	.driver = {
++		.name = "ai35g-vsp",
++		.of_match_table = ai35g_vsp_of_match,
++		.pm = &ai35g_vsp_pm_ops,
++	},
++};
++module_platform_driver(ai35g_vsp_driver);
++
++MODULE_DESCRIPTION("UNISOC SharkLE / SC9832E VSP V4L2 M2M H.264 Decoder");
++MODULE_AUTHOR("vituxdxd");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/sprd/ai35g_vsp_h264.c b/drivers/media/platform/sprd/ai35g_vsp_h264.c
+new file mode 100644
+index 000000000..6435e8ad7
+--- /dev/null
++++ b/drivers/media/platform/sprd/ai35g_vsp_h264.c
+@@ -0,0 +1,1644 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Clean-room H.264 Annex-B parser, DPB manager, and SharkLE VSP slice runner.
++ */
++
++#include <linux/dma-mapping.h>
++#include <linux/pm_runtime.h>
++#include <linux/slab.h>
++#include <linux/sort.h>
++#include <linux/string.h>
++
++#include "ai35g_vsp.h"
++
++/* ---------------- Bitstream reader over RBSP ---------------- */
++
++struct h264_br {
++	const u8 *buf;
++	size_t bytes;
++	size_t bitpos;
++	bool err;
++};
++
++static inline u32 br_u(struct h264_br *br, int n)
++{
++	u32 val = 0;
++	int i;
++
++	if (n == 0)
++		return 0;
++	if (br->bitpos + n > br->bytes * 8) {
++		br->err = true;
++		return 0;
++	}
++	for (i = 0; i < n; i++) {
++		size_t bp = br->bitpos++;
++
++		val = (val << 1) | ((br->buf[bp >> 3] >> (7 - (bp & 7))) & 1);
++	}
++	return val;
++}
++
++static inline u32 br_ue(struct h264_br *br)
++{
++	int zeros = 0;
++
++	while (!br->err && br_u(br, 1) == 0) {
++		zeros++;
++		if (zeros > 31) {
++			br->err = true;
++			return 0;
++		}
++	}
++	if (zeros == 0)
++		return 0;
++	return ((1U << zeros) - 1) + br_u(br, zeros);
++}
++
++static inline s32 br_se(struct h264_br *br)
++{
++	u32 v = br_ue(br);
++
++	return (v & 1) ? (s32)((v + 1) >> 1) : -(s32)(v >> 1);
++}
++
++static bool br_more_rbsp_data(struct h264_br *br)
++{
++	size_t total_bits = br->bytes * 8;
++	size_t last_one;
++
++	if (br->bitpos >= total_bits)
++		return false;
++	/* Locate rbsp_trailing_bits() stop bit (last 1 bit in buffer) */
++	for (last_one = total_bits; last_one > br->bitpos; last_one--) {
++		size_t idx = last_one - 1;
++
++		if ((br->buf[idx >> 3] >> (7 - (idx & 7))) & 1)
++			return (last_one - 1) > br->bitpos;
++	}
++	return false;
++}
++
++static size_t nal_to_rbsp(const u8 *src, size_t src_len, u8 *dst, size_t dst_cap)
++{
++	size_t i, o = 0;
++	int zeros = 0;
++
++	for (i = 0; i < src_len && o < dst_cap; i++) {
++		u8 b = src[i];
++
++		if (zeros == 2 && b == 0x03) {
++			zeros = 0;
++			continue;
++		}
++		dst[o++] = b;
++		zeros = (b == 0) ? (zeros + 1) : 0;
++	}
++	return o;
++}
++
++/* Standard H.264 zig-zag scan tables for scaling lists */
++static const u8 h264_zz4[16] = {
++	0,  1,  4,  8,  5,  2,  3,  6,
++	9, 12, 13, 10,  7, 11, 14, 15,
++};
++
++static const u8 h264_zz8[64] = {
++	 0,  1,  8, 16,  9,  2,  3, 10, 17, 24, 32, 25, 18, 11,  4,  5,
++	12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13,  6,  7, 14, 21, 28,
++	35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
++	58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
++};
++
++/* Raster-order H.264 default scaling matrices (Tables 7-3 / 7-4 after inverse zigzag) */
++static const u8 h264_default_4x4_intra[16] = {
++	 6, 13, 20, 28, 13, 20, 28, 32, 20, 28, 32, 37, 28, 32, 37, 42,
++};
++static const u8 h264_default_4x4_inter[16] = {
++	10, 14, 20, 24, 14, 20, 24, 27, 20, 24, 27, 30, 24, 27, 30, 34,
++};
++static const u8 h264_default_8x8_intra[64] = {
++	 6, 10, 13, 16, 18, 23, 25, 27, 10, 11, 16, 18, 23, 25, 27, 29,
++	13, 16, 18, 23, 25, 27, 29, 31, 16, 18, 23, 25, 27, 29, 31, 33,
++	18, 23, 25, 27, 29, 31, 33, 36, 23, 25, 27, 29, 31, 33, 36, 38,
++	25, 27, 29, 31, 33, 36, 38, 40, 27, 29, 31, 33, 36, 38, 40, 42,
++};
++static const u8 h264_default_8x8_inter[64] = {
++	 9, 13, 15, 17, 19, 21, 22, 24, 13, 13, 17, 19, 21, 22, 24, 25,
++	15, 17, 19, 21, 22, 24, 25, 27, 17, 19, 21, 22, 24, 25, 27, 28,
++	19, 21, 22, 24, 25, 27, 28, 30, 21, 22, 24, 25, 27, 28, 30, 32,
++	22, 24, 25, 27, 28, 30, 32, 33, 24, 25, 27, 28, 30, 32, 33, 35,
++};
++
++static bool parse_scaling_list(struct h264_br *br, u8 *list, int size)
++{
++	int last_scale = 8, next_scale = 8, j;
++	const u8 *scan = (size == 16) ? h264_zz4 : h264_zz8;
++
++	for (j = 0; j < size; j++) {
++		if (next_scale != 0) {
++			s32 delta = br_se(br);
++
++			next_scale = (last_scale + delta + 256) % 256;
++			if (j == 0 && next_scale == 0)
++				return true; /* useDefaultScalingMatrixFlag */
++		}
++		list[scan[j]] = (u8)((next_scale == 0) ? last_scale : next_scale);
++		last_scale = list[scan[j]];
++	}
++	return false;
++}
++
++static int parse_sps(struct ai35g_vsp_ctx *ctx, const u8 *nal, size_t len)
++{
++	struct ai35g_h264_sps *sp;
++	struct h264_br br = {};
++	u8 *rbsp;
++	size_t rlen;
++	u32 id, val, i;
++
++	if (len < 4)
++		return -EINVAL;
++	rbsp = kmalloc(len, GFP_KERNEL);
++	if (!rbsp)
++		return -ENOMEM;
++	rlen = nal_to_rbsp(nal + 1, len - 1, rbsp, len);
++	br.buf = rbsp;
++	br.bytes = rlen;
++
++	sp = kzalloc(sizeof(*sp), GFP_KERNEL);
++	if (!sp) {
++		kfree(rbsp);
++		return -ENOMEM;
++	}
++	sp->profile_idc = br_u(&br, 8);
++	br_u(&br, 8); /* constraint_set_flags + reserved */
++	sp->level_idc = br_u(&br, 8);
++	id = br_ue(&br);
++	if (id >= AI35G_VSP_MAX_SPS || br.err) {
++		kfree(sp);
++		kfree(rbsp);
++		return -EINVAL;
++	}
++	sp->sps_id = (u8)id;
++	sp->chroma_format_idc = 1;
++
++	if (sp->profile_idc == 100 || sp->profile_idc == 110 ||
++	    sp->profile_idc == 122 || sp->profile_idc == 244 ||
++	    sp->profile_idc == 44  || sp->profile_idc == 83  ||
++	    sp->profile_idc == 86  || sp->profile_idc == 118 ||
++	    sp->profile_idc == 128 || sp->profile_idc == 138) {
++		sp->chroma_format_idc = br_ue(&br);
++		if (sp->chroma_format_idc == 3)
++			br_u(&br, 1); /* separate_colour_plane_flag */
++		sp->bit_depth_luma_minus8 = br_ue(&br);
++		sp->bit_depth_chroma_minus8 = br_ue(&br);
++		br_u(&br, 1); /* qpprime_y_zero_transform_bypass_flag */
++		sp->scaling_matrix_present = br_u(&br, 1);
++		if (sp->scaling_matrix_present) {
++			int cnt = (sp->chroma_format_idc != 3) ? 8 : 12;
++
++			for (i = 0; i < cnt; i++) {
++				if (!br_u(&br, 1))
++					continue;
++				if (i < 6) {
++					sp->scaling_4x4_present |= BIT(i);
++					if (parse_scaling_list(&br, sp->scaling_list_4x4[i], 16))
++						sp->scaling_4x4_default |= BIT(i);
++				} else if (i < 8) {
++					sp->scaling_8x8_present |= BIT(i - 6);
++					if (parse_scaling_list(&br, sp->scaling_list_8x8[i - 6], 64))
++						sp->scaling_8x8_default |= BIT(i - 6);
++				} else {
++					u8 tmp[64];
++
++					parse_scaling_list(&br, tmp, 64);
++				}
++			}
++		}
++	}
++
++	sp->log2_max_frame_num = br_ue(&br) + 4;
++	sp->pic_order_cnt_type = br_ue(&br);
++	if (sp->pic_order_cnt_type == 0) {
++		sp->log2_max_pic_order_cnt_lsb = br_ue(&br) + 4;
++	} else if (sp->pic_order_cnt_type == 1) {
++		sp->delta_pic_order_always_zero_flag = br_u(&br, 1);
++		sp->offset_for_non_ref_pic = br_se(&br);
++		sp->offset_for_top_to_bottom_field = br_se(&br);
++		sp->num_ref_frames_in_pic_order_cnt_cycle = br_ue(&br);
++		for (i = 0; i < sp->num_ref_frames_in_pic_order_cnt_cycle && i < 256; i++)
++			sp->offset_for_ref_frame[i] = br_se(&br);
++	}
++
++	sp->max_num_ref_frames = min_t(u32, br_ue(&br), AI35G_VSP_DPB_SIZE);
++	br_u(&br, 1); /* gaps_in_frame_num_value_allowed_flag */
++	sp->width_mbs = br_ue(&br) + 1;
++	val = br_ue(&br) + 1;
++	sp->frame_mbs_only_flag = br_u(&br, 1);
++	if (!sp->frame_mbs_only_flag)
++		br_u(&br, 1); /* mb_adaptive_frame_field_flag */
++	sp->height_mbs = sp->frame_mbs_only_flag ? val : val * 2;
++	sp->direct_8x8_inference_flag = br_u(&br, 1);
++
++	sp->coded_width = sp->width_mbs * 16;
++	sp->coded_height = sp->height_mbs * 16;
++	sp->crop_left = 0;
++	sp->crop_top = 0;
++	sp->crop_width = sp->coded_width;
++	sp->crop_height = sp->coded_height;
++
++	if (br_u(&br, 1)) { /* frame_cropping_flag */
++		u32 cl = br_ue(&br), cr = br_ue(&br);
++		u32 ct = br_ue(&br), cb = br_ue(&br);
++		u32 sub_w = (sp->chroma_format_idc == 1 || sp->chroma_format_idc == 2) ? 2 : 1;
++		u32 sub_h = (sp->chroma_format_idc == 1) ? 2 : 1;
++		u32 unit_y = sub_h * (sp->frame_mbs_only_flag ? 1 : 2);
++
++		if (cl * sub_w + cr * sub_w < sp->coded_width &&
++		    ct * unit_y + cb * unit_y < sp->coded_height) {
++			sp->crop_left = cl * sub_w;
++			sp->crop_top = ct * unit_y;
++			sp->crop_width = sp->coded_width - (cl + cr) * sub_w;
++			sp->crop_height = sp->coded_height - (ct + cb) * unit_y;
++		}
++	}
++
++	kfree(rbsp);
++	if (br.err || !sp->frame_mbs_only_flag || sp->chroma_format_idc != 1 ||
++	    sp->bit_depth_luma_minus8 != 0 || sp->bit_depth_chroma_minus8 != 0 ||
++	    sp->coded_width > AI35G_VSP_MAX_W || sp->coded_height > AI35G_VSP_MAX_H ||
++	    sp->coded_width < 16 || sp->coded_height < 16) {
++		dev_warn(ctx->vsp->dev,
++			 "unsupported SPS: prof=0x%x %ux%u fmo=%d cfmt=%d bd=%d\n",
++			 sp->profile_idc, sp->coded_width, sp->coded_height,
++			 sp->frame_mbs_only_flag, sp->chroma_format_idc,
++			 sp->bit_depth_luma_minus8 + 8);
++		kfree(sp);
++		return -EINVAL;
++	}
++
++	sp->valid = true;
++	ctx->sps[sp->sps_id] = *sp;
++	kfree(sp);
++	return 0;
++}
++
++static int parse_pps(struct ai35g_vsp_ctx *ctx, const u8 *nal, size_t len)
++{
++	struct ai35g_h264_pps p;
++	struct h264_br br = {};
++	u8 *rbsp;
++	size_t rlen;
++	u32 pid, sid, num_sg, i;
++
++	if (len < 2)
++		return -EINVAL;
++	rbsp = kmalloc(len, GFP_KERNEL);
++	if (!rbsp)
++		return -ENOMEM;
++	rlen = nal_to_rbsp(nal + 1, len - 1, rbsp, len);
++	br.buf = rbsp;
++	br.bytes = rlen;
++
++	memset(&p, 0, sizeof(p));
++	pid = br_ue(&br);
++	sid = br_ue(&br);
++	if (pid >= AI35G_VSP_MAX_PPS || sid >= AI35G_VSP_MAX_SPS || br.err) {
++		kfree(rbsp);
++		return -EINVAL;
++	}
++	p.pps_id = (u8)pid;
++	p.sps_id = (u8)sid;
++	p.entropy_coding_mode_flag = br_u(&br, 1);
++	p.bottom_field_pic_order_in_frame_present_flag = br_u(&br, 1);
++	num_sg = br_ue(&br);
++	if (num_sg > 0) {
++		/* FMO not supported on SharkLE VSP */
++		kfree(rbsp);
++		return -EOPNOTSUPP;
++	}
++	p.num_ref_idx_l0_default_active_minus1 = br_ue(&br);
++	p.num_ref_idx_l1_default_active_minus1 = br_ue(&br);
++	p.weighted_pred_flag = br_u(&br, 1);
++	p.weighted_bipred_idc = br_u(&br, 2);
++	p.pic_init_qp_minus26 = br_se(&br);
++	p.pic_init_qs_minus26 = br_se(&br);
++	p.chroma_qp_index_offset = br_se(&br);
++	p.second_chroma_qp_index_offset = p.chroma_qp_index_offset;
++	p.deblocking_filter_control_present_flag = br_u(&br, 1);
++	p.constrained_intra_pred_flag = br_u(&br, 1);
++	p.redundant_pic_cnt_present_flag = br_u(&br, 1);
++
++	if (br_more_rbsp_data(&br)) {
++		p.transform_8x8_mode_flag = br_u(&br, 1);
++		p.scaling_matrix_present = br_u(&br, 1);
++		if (p.scaling_matrix_present) {
++			int cnt = 6 + (p.transform_8x8_mode_flag ? 2 : 0);
++
++			for (i = 0; i < cnt; i++) {
++				if (!br_u(&br, 1))
++					continue;
++				if (i < 6) {
++					p.scaling_4x4_present |= BIT(i);
++					if (parse_scaling_list(&br, p.scaling_list_4x4[i], 16))
++						p.scaling_4x4_default |= BIT(i);
++				} else {
++					p.scaling_8x8_present |= BIT(i - 6);
++					if (parse_scaling_list(&br, p.scaling_list_8x8[i - 6], 64))
++						p.scaling_8x8_default |= BIT(i - 6);
++				}
++			}
++		}
++		p.second_chroma_qp_index_offset = br_se(&br);
++	}
++
++	kfree(rbsp);
++	if (br.err)
++		return -EINVAL;
++	p.valid = true;
++	ctx->pps[p.pps_id] = p;
++	return 0;
++}
++
++static void parse_pred_weight_table(struct h264_br *br,
++				    const struct ai35g_h264_sps *sps,
++				    struct ai35g_h264_slice *sl)
++{
++	int i, j, wy_def, wc_def;
++
++	sl->luma_log2_weight_denom = min_t(u32, br_ue(br), 7);
++	if (sps->chroma_format_idc != 0)
++		sl->chroma_log2_weight_denom = min_t(u32, br_ue(br), 7);
++
++	wy_def = 1 << sl->luma_log2_weight_denom;
++	wc_def = 1 << sl->chroma_log2_weight_denom;
++	for (i = 0; i < 16; i++) {
++		sl->weight_l0[i][0] = wy_def;
++		sl->weight_l0[i][1] = wc_def;
++		sl->weight_l0[i][2] = wc_def;
++		sl->weight_l1[i][0] = wy_def;
++		sl->weight_l1[i][1] = wc_def;
++		sl->weight_l1[i][2] = wc_def;
++	}
++
++	for (i = 0; i < sl->num_ref_idx_l0_active; i++) {
++		if (br_u(br, 1)) {
++			sl->weight_l0[i][0] = br_se(br);
++			sl->offset_l0[i][0] = br_se(br);
++		}
++		if (sps->chroma_format_idc != 0 && br_u(br, 1)) {
++			for (j = 0; j < 2; j++) {
++				sl->weight_l0[i][1 + j] = br_se(br);
++				sl->offset_l0[i][1 + j] = br_se(br);
++			}
++		}
++	}
++	if (sl->vsp_slice_type == VSP_SLICE_B) {
++		for (i = 0; i < sl->num_ref_idx_l1_active; i++) {
++			if (br_u(br, 1)) {
++				sl->weight_l1[i][0] = br_se(br);
++				sl->offset_l1[i][0] = br_se(br);
++			}
++			if (sps->chroma_format_idc != 0 && br_u(br, 1)) {
++				for (j = 0; j < 2; j++) {
++					sl->weight_l1[i][1 + j] = br_se(br);
++					sl->offset_l1[i][1 + j] = br_se(br);
++				}
++			}
++		}
++	}
++}
++
++static int parse_slice_header(struct ai35g_vsp_ctx *ctx, const u8 *nal,
++			      size_t len, struct ai35g_h264_slice *sl,
++			      const struct ai35g_h264_sps **out_sps,
++			      const struct ai35g_h264_pps **out_pps)
++{
++	const struct ai35g_h264_sps *sps;
++	const struct ai35g_h264_pps *pps;
++	struct h264_br br = {};
++	u8 rbsp_buf[256];
++	size_t hdr_bytes = min_t(size_t, len - 1, sizeof(rbsp_buf));
++	u32 rlen, st, pid, op;
++
++	memset(sl, 0, sizeof(*sl));
++	sl->nal_unit_type = nal[0] & 0x1f;
++	sl->nal_ref_idc = (nal[0] >> 5) & 0x3;
++	sl->is_idr = (sl->nal_unit_type == 5);
++
++	rlen = nal_to_rbsp(nal + 1, hdr_bytes, rbsp_buf, sizeof(rbsp_buf));
++	br.buf = rbsp_buf;
++	br.bytes = rlen;
++
++	sl->first_mb_in_slice = br_ue(&br);
++	sl->slice_type_raw = br_ue(&br);
++	st = sl->slice_type_raw % 5;
++	if (st == 0 || st == 3)
++		sl->vsp_slice_type = VSP_SLICE_P;
++	else if (st == 1)
++		sl->vsp_slice_type = VSP_SLICE_B;
++	else
++		sl->vsp_slice_type = VSP_SLICE_I;
++
++	pid = br_ue(&br);
++	if (pid >= AI35G_VSP_MAX_PPS || !ctx->pps[pid].valid)
++		return -EINVAL;
++	sl->pps_id = (u8)pid;
++	pps = &ctx->pps[pid];
++	if (!ctx->sps[pps->sps_id].valid)
++		return -EINVAL;
++	sps = &ctx->sps[pps->sps_id];
++
++	sl->frame_num = br_u(&br, sps->log2_max_frame_num);
++	if (sl->is_idr)
++		sl->idr_pic_id = br_ue(&br);
++
++	if (sps->pic_order_cnt_type == 0) {
++		sl->pic_order_cnt_lsb = br_u(&br, sps->log2_max_pic_order_cnt_lsb);
++		if (pps->bottom_field_pic_order_in_frame_present_flag)
++			sl->delta_pic_order_cnt_bottom = br_se(&br);
++	} else if (sps->pic_order_cnt_type == 1 && !sps->delta_pic_order_always_zero_flag) {
++		sl->delta_pic_order_cnt[0] = br_se(&br);
++		if (pps->bottom_field_pic_order_in_frame_present_flag)
++			sl->delta_pic_order_cnt[1] = br_se(&br);
++	}
++
++	if (pps->redundant_pic_cnt_present_flag)
++		sl->redundant_pic_cnt = br_ue(&br);
++
++	if (sl->vsp_slice_type == VSP_SLICE_B)
++		sl->direct_spatial_mv_pred_flag = br_u(&br, 1);
++
++	sl->num_ref_idx_l0_active = pps->num_ref_idx_l0_default_active_minus1 + 1;
++	sl->num_ref_idx_l1_active = pps->num_ref_idx_l1_default_active_minus1 + 1;
++	if (sl->vsp_slice_type == VSP_SLICE_P || sl->vsp_slice_type == VSP_SLICE_B) {
++		if (br_u(&br, 1)) {
++			sl->num_ref_idx_l0_active = br_ue(&br) + 1;
++			if (sl->vsp_slice_type == VSP_SLICE_B)
++				sl->num_ref_idx_l1_active = br_ue(&br) + 1;
++		}
++	}
++	sl->num_ref_idx_l0_active = clamp_t(u8, sl->num_ref_idx_l0_active, 1, 16);
++	sl->num_ref_idx_l1_active = clamp_t(u8, sl->num_ref_idx_l1_active, 1, 16);
++
++	/* ref_pic_list_modification */
++	if (sl->vsp_slice_type != VSP_SLICE_I) {
++		sl->ref_mod_l0_flag = br_u(&br, 1);
++		if (sl->ref_mod_l0_flag) {
++			while (!br.err && (op = br_ue(&br)) != 3) {
++				u32 val = br_ue(&br);
++
++				if (sl->num_ref_mod_l0 < 16) {
++					sl->ref_mod_l0[sl->num_ref_mod_l0].idc = op;
++					sl->ref_mod_l0[sl->num_ref_mod_l0].val = val;
++					sl->num_ref_mod_l0++;
++				}
++			}
++		}
++	}
++	if (sl->vsp_slice_type == VSP_SLICE_B) {
++		sl->ref_mod_l1_flag = br_u(&br, 1);
++		if (sl->ref_mod_l1_flag) {
++			while (!br.err && (op = br_ue(&br)) != 3) {
++				u32 val = br_ue(&br);
++
++				if (sl->num_ref_mod_l1 < 16) {
++					sl->ref_mod_l1[sl->num_ref_mod_l1].idc = op;
++					sl->ref_mod_l1[sl->num_ref_mod_l1].val = val;
++					sl->num_ref_mod_l1++;
++				}
++			}
++		}
++	}
++
++	if ((pps->weighted_pred_flag && sl->vsp_slice_type == VSP_SLICE_P) ||
++	    (pps->weighted_bipred_idc == 1 && sl->vsp_slice_type == VSP_SLICE_B))
++		parse_pred_weight_table(&br, sps, sl);
++	else if (pps->weighted_bipred_idc == 2 && sl->vsp_slice_type == VSP_SLICE_B) {
++		int wi;
++
++		sl->luma_log2_weight_denom = 5;
++		sl->chroma_log2_weight_denom = 5;
++		for (wi = 0; wi < 16; wi++) {
++			sl->weight_l0[wi][0] = sl->weight_l0[wi][1] = sl->weight_l0[wi][2] = 16;
++			sl->weight_l1[wi][0] = sl->weight_l1[wi][1] = sl->weight_l1[wi][2] = 16;
++		}
++	}
++
++	/* dec_ref_pic_marking */
++	if (sl->nal_ref_idc != 0) {
++		if (sl->is_idr) {
++			sl->no_output_of_prior_pics_flag = br_u(&br, 1);
++			sl->long_term_reference_flag = br_u(&br, 1);
++		} else {
++			sl->adaptive_ref_pic_marking_mode_flag = br_u(&br, 1);
++			if (sl->adaptive_ref_pic_marking_mode_flag) {
++				while (!br.err && (op = br_ue(&br)) != 0) {
++					struct ai35g_h264_mmco m = { .opcode = op };
++
++					if (op == 1 || op == 3)
++						m.arg1 = br_ue(&br);
++					if (op == 2)
++						m.arg1 = br_ue(&br);
++					if (op == 3 || op == 6)
++						m.arg2 = br_ue(&br);
++					if (op == 4)
++						m.arg1 = br_ue(&br);
++					if (sl->num_mmco < 16)
++						sl->mmco[sl->num_mmco++] = m;
++				}
++			}
++		}
++	}
++
++	if (pps->entropy_coding_mode_flag && sl->vsp_slice_type != VSP_SLICE_I)
++		sl->cabac_init_idc = min_t(u32, br_ue(&br), 2);
++
++	sl->slice_qp = 26 + pps->pic_init_qp_minus26 + br_se(&br);
++
++	if (pps->deblocking_filter_control_present_flag) {
++		sl->disable_deblocking_filter_idc = br_ue(&br);
++		if (sl->disable_deblocking_filter_idc != 1) {
++			sl->slice_alpha_c0_offset = (s8)(br_se(&br) * 2);
++			sl->slice_beta_offset = (s8)(br_se(&br) * 2);
++		}
++	}
++
++	if (br.err)
++		return -EINVAL;
++
++	sl->hdr_bits = 8 + (u32)br.bitpos;
++	*out_sps = sps;
++	*out_pps = pps;
++	return 0;
++}
++
++/* ---------------- DPB & POC Management ---------------- */
++
++static void dpb_release_entry(struct ai35g_vsp_ctx *ctx, struct ai35g_dpb_entry *e)
++{
++	if (!e->used)
++		return;
++	if (e->cap) {
++		ai35g_vsp_release_cap_ref(ctx, e->cap);
++		e->cap = NULL;
++	}
++	e->used = false;
++	e->is_ref = false;
++	e->is_long_term = false;
++	e->output_needed = false;
++}
++
++void ai35g_h264_reset_dpb(struct ai35g_vsp_ctx *ctx)
++{
++	int i;
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++)
++		dpb_release_entry(ctx, &ctx->dpb[i]);
++	ctx->cur_pic = NULL;
++	ctx->prev_poc_msb = 0;
++	ctx->prev_poc_lsb = 0;
++	ctx->prev_frame_num = 0;
++	ctx->prev_frame_num_offset = 0;
++	ctx->max_long_term_frame_idx = ~0U;
++	ctx->has_idr = false;
++	ctx->need_new_pic_cap = true;
++	{ int i; for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) ctx->dpb[i].slot_idx = (u8)i; }
++}
++
++static void dpb_output_lowest_poc(struct ai35g_vsp_ctx *ctx, bool last)
++{
++	struct ai35g_dpb_entry *best = NULL;
++	int i;
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++		struct ai35g_dpb_entry *e = &ctx->dpb[i];
++
++		if (e->used && e->output_needed && e->cap) {
++			if (!best || e->poc < best->poc)
++				best = e;
++		}
++	}
++	if (!best)
++		return;
++
++	ai35g_vsp_emit_cap_slot(ctx, best->cap, best->timestamp,
++				best->keyframe, last);
++	best->output_needed = false;
++	if (!best->is_ref)
++		dpb_release_entry(ctx, best);
++}
++
++void ai35g_h264_drain_dpb(struct ai35g_vsp_ctx *ctx, bool eos_mark)
++{
++	int i, pending = 0;
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++)
++		if (ctx->dpb[i].used && ctx->dpb[i].output_needed)
++			pending++;
++
++	while (pending > 0) {
++		dpb_output_lowest_poc(ctx, eos_mark && pending == 1);
++		pending--;
++	}
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++)
++		if (ctx->dpb[i].used && !ctx->dpb[i].is_ref && !ctx->dpb[i].output_needed)
++			dpb_release_entry(ctx, &ctx->dpb[i]);
++}
++
++static void dpb_bump_if_needed(struct ai35g_vsp_ctx *ctx, bool force_one)
++{
++	int i, out_cnt = 0;
++	u32 reorder_limit = (ctx->active_sps_id >= 0 && ctx->sps[ctx->active_sps_id].profile_idc == 0x42) ? 0 : max_t(u32, 2, ctx->max_dpb_frames);
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++)
++		if (ctx->dpb[i].used && ctx->dpb[i].output_needed)
++			out_cnt++;
++
++	while (out_cnt > (int)reorder_limit || (force_one && out_cnt > 0)) {
++		dpb_output_lowest_poc(ctx, false);
++		out_cnt--;
++		force_one = false;
++	}
++}
++
++static struct ai35g_dpb_entry *dpb_alloc_slot(struct ai35g_vsp_ctx *ctx)
++{
++	int i;
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++		if (ctx->dpb[i].used && !ctx->dpb[i].is_ref && !ctx->dpb[i].output_needed)
++			dpb_release_entry(ctx, &ctx->dpb[i]);
++	}
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++)
++		if (!ctx->dpb[i].used)
++			return &ctx->dpb[i];
++
++	/* Force-output lowest POC to free a slot */
++	dpb_output_lowest_poc(ctx, false);
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++)
++		if (!ctx->dpb[i].used)
++			return &ctx->dpb[i];
++
++	/* Last resort: evict oldest non-ref or slot 0 */
++	dpb_release_entry(ctx, &ctx->dpb[0]);
++	return &ctx->dpb[0];
++}
++
++static s32 calc_poc(struct ai35g_vsp_ctx *ctx, const struct ai35g_h264_sps *sps,
++		    const struct ai35g_h264_slice *sl)
++{
++	s32 max_fn = 1 << sps->log2_max_frame_num;
++	s32 fn_off = 0, poc = 0;
++
++	if (sl->is_idr) {
++		ctx->prev_poc_msb = 0;
++		ctx->prev_poc_lsb = 0;
++		ctx->prev_frame_num = 0;
++		ctx->prev_frame_num_offset = 0;
++		return 0;
++	}
++
++	if ((s32)sl->frame_num < (s32)ctx->prev_frame_num)
++		fn_off = ctx->prev_frame_num_offset + max_fn;
++	else
++		fn_off = ctx->prev_frame_num_offset;
++
++	if (sps->pic_order_cnt_type == 0) {
++		s32 max_lsb = 1 << sps->log2_max_pic_order_cnt_lsb;
++		s32 lsb = (s32)sl->pic_order_cnt_lsb;
++		s32 msb;
++
++		if (lsb < (s32)ctx->prev_poc_lsb &&
++		    (s32)ctx->prev_poc_lsb - lsb >= max_lsb / 2)
++			msb = ctx->prev_poc_msb + max_lsb;
++		else if (lsb > (s32)ctx->prev_poc_lsb &&
++			 lsb - (s32)ctx->prev_poc_lsb > max_lsb / 2)
++			msb = ctx->prev_poc_msb - max_lsb;
++		else
++			msb = ctx->prev_poc_msb;
++		poc = msb + lsb;
++		if (sl->nal_ref_idc != 0) {
++			ctx->prev_poc_msb = msb;
++			ctx->prev_poc_lsb = sl->pic_order_cnt_lsb;
++		}
++	} else if (sps->pic_order_cnt_type == 1) {
++		s32 abs_fn = sps->num_ref_frames_in_pic_order_cnt_cycle ?
++			     (fn_off + (s32)sl->frame_num) : 0;
++		s32 cycle = sps->num_ref_frames_in_pic_order_cnt_cycle;
++		s32 expected = 0, i;
++
++		if (sl->nal_ref_idc == 0 && abs_fn > 0)
++			abs_fn--;
++		if (abs_fn > 0 && cycle > 0) {
++			s32 per_cycle = 0, cycles, rem;
++
++			for (i = 0; i < cycle; i++)
++				per_cycle += sps->offset_for_ref_frame[i];
++			cycles = (abs_fn - 1) / cycle;
++			rem = (abs_fn - 1) % cycle;
++			expected = cycles * per_cycle;
++			for (i = 0; i <= rem; i++)
++				expected += sps->offset_for_ref_frame[i];
++		}
++		if (sl->nal_ref_idc == 0)
++			expected += sps->offset_for_non_ref_pic;
++		poc = expected + sl->delta_pic_order_cnt[0];
++	} else {
++		if (sl->nal_ref_idc == 0)
++			poc = 2 * (fn_off + (s32)sl->frame_num) - 1;
++		else
++			poc = 2 * (fn_off + (s32)sl->frame_num);
++	}
++
++	ctx->prev_frame_num = sl->frame_num;
++	ctx->prev_frame_num_offset = fn_off;
++	return poc;
++}
++
++static void dpb_update_pic_nums(struct ai35g_vsp_ctx *ctx,
++				const struct ai35g_h264_sps *sps,
++				u32 cur_frame_num)
++{
++	s32 max_fn = 1 << sps->log2_max_frame_num;
++	int i;
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++		struct ai35g_dpb_entry *e = &ctx->dpb[i];
++
++		if (!e->used || !e->is_ref || e->is_long_term)
++			continue;
++		if (e->frame_num > cur_frame_num)
++			e->frame_num_wrap = (s32)e->frame_num - max_fn;
++		else
++			e->frame_num_wrap = (s32)e->frame_num;
++		e->pic_num = e->frame_num_wrap;
++	}
++}
++
++static void build_ref_lists(struct ai35g_vsp_ctx *ctx,
++			    const struct ai35g_h264_sps *sps,
++			    const struct ai35g_h264_slice *sl,
++			    struct ai35g_dpb_entry *l0[16], int *n_l0,
++			    struct ai35g_dpb_entry *l1[16], int *n_l1)
++{
++	struct ai35g_dpb_entry *st[16], *lt[16], *st_lo[16], *st_hi[16];
++	int n_st = 0, n_lt = 0, n_lo = 0, n_hi = 0, i, j;
++	s32 cur_poc = ctx->cur_pic->poc;
++	s32 max_fn = 1 << sps->log2_max_frame_num;
++
++	*n_l0 = 0;
++	*n_l1 = 0;
++	if (sl->vsp_slice_type == VSP_SLICE_I)
++		return;
++
++	dpb_update_pic_nums(ctx, sps, sl->frame_num);
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++		struct ai35g_dpb_entry *e = &ctx->dpb[i];
++
++		if (!e->used || !e->is_ref || e == ctx->cur_pic)
++			continue;
++		if (e->is_long_term)
++			lt[n_lt++] = e;
++		else
++			st[n_st++] = e;
++	}
++
++	/* Sort LT ascending long_term_frame_idx */
++	for (i = 0; i < n_lt; i++)
++		for (j = i + 1; j < n_lt; j++)
++			if (lt[j]->long_term_frame_idx < lt[i]->long_term_frame_idx)
++				swap(lt[i], lt[j]);
++
++	if (sl->vsp_slice_type == VSP_SLICE_P) {
++		/* Sort ST descending pic_num */
++		for (i = 0; i < n_st; i++)
++			for (j = i + 1; j < n_st; j++)
++				if (st[j]->pic_num > st[i]->pic_num)
++					swap(st[i], st[j]);
++		for (i = 0; i < n_st && *n_l0 < 16; i++)
++			l0[(*n_l0)++] = st[i];
++		for (i = 0; i < n_lt && *n_l0 < 16; i++)
++			l0[(*n_l0)++] = lt[i];
++	} else {
++		/* B-slice */
++		for (i = 0; i < n_st; i++) {
++			if (st[i]->poc < cur_poc)
++				st_lo[n_lo++] = st[i];
++			else
++				st_hi[n_hi++] = st[i];
++		}
++		for (i = 0; i < n_lo; i++)
++			for (j = i + 1; j < n_lo; j++)
++				if (st_lo[j]->poc > st_lo[i]->poc)
++					swap(st_lo[i], st_lo[j]);
++		for (i = 0; i < n_hi; i++)
++			for (j = i + 1; j < n_hi; j++)
++				if (st_hi[j]->poc < st_hi[i]->poc)
++					swap(st_hi[i], st_hi[j]);
++
++		/* L0: desc < cur, asc > cur, LT */
++		for (i = 0; i < n_lo && *n_l0 < 16; i++)
++			l0[(*n_l0)++] = st_lo[i];
++		for (i = 0; i < n_hi && *n_l0 < 16; i++)
++			l0[(*n_l0)++] = st_hi[i];
++		for (i = 0; i < n_lt && *n_l0 < 16; i++)
++			l0[(*n_l0)++] = lt[i];
++
++		/* L1: asc > cur, desc < cur, LT */
++		for (i = 0; i < n_hi && *n_l1 < 16; i++)
++			l1[(*n_l1)++] = st_hi[i];
++		for (i = 0; i < n_lo && *n_l1 < 16; i++)
++			l1[(*n_l1)++] = st_lo[i];
++		for (i = 0; i < n_lt && *n_l1 < 16; i++)
++			l1[(*n_l1)++] = lt[i];
++
++		if (*n_l1 > 1 && *n_l1 == *n_l0 &&
++		    !memcmp(l0, l1, (*n_l0) * sizeof(l0[0])))
++			swap(l1[0], l1[1]);
++	}
++
++	/* Apply ref_pic_list_modification */
++	for (i = 0; i < 2; i++) {
++		bool mod = (i == 0) ? sl->ref_mod_l0_flag : sl->ref_mod_l1_flag;
++		int nm = (i == 0) ? sl->num_ref_mod_l0 : sl->num_ref_mod_l1;
++		const struct ai35g_h264_ref_mod *rm = (i == 0) ? sl->ref_mod_l0 : sl->ref_mod_l1;
++		struct ai35g_dpb_entry **list = (i == 0) ? l0 : l1;
++		int *nlist = (i == 0) ? n_l0 : n_l1;
++		int active = (i == 0) ? sl->num_ref_idx_l0_active : sl->num_ref_idx_l1_active;
++		s32 pred_pn = (s32)sl->frame_num;
++		int ref_idx = 0, m;
++
++		if (!mod || (i == 1 && sl->vsp_slice_type != VSP_SLICE_B))
++			continue;
++		for (m = 0; m < nm && ref_idx < active && ref_idx < 16; m++) {
++			struct ai35g_dpb_entry *found = NULL;
++			int k;
++
++			if (rm[m].idc == 0 || rm[m].idc == 1) {
++				s32 diff = (s32)rm[m].val + 1;
++				s32 target;
++
++				if (rm[m].idc == 0)
++					pred_pn = (pred_pn - diff + max_fn) % max_fn;
++				else
++					pred_pn = (pred_pn + diff) % max_fn;
++				target = (pred_pn > (s32)sl->frame_num) ?
++					 (pred_pn - max_fn) : pred_pn;
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (ctx->dpb[k].used && ctx->dpb[k].is_ref &&
++					    !ctx->dpb[k].is_long_term &&
++					    ctx->dpb[k].pic_num == target) {
++						found = &ctx->dpb[k];
++						break;
++					}
++				}
++			} else if (rm[m].idc == 2) {
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (ctx->dpb[k].used && ctx->dpb[k].is_ref &&
++					    ctx->dpb[k].is_long_term &&
++					    ctx->dpb[k].long_term_frame_idx == rm[m].val) {
++						found = &ctx->dpb[k];
++						break;
++					}
++				}
++			}
++			if (found) {
++				for (k = min(*nlist, 15); k > ref_idx; k--)
++					list[k] = list[k - 1];
++				list[ref_idx] = found;
++				if (*nlist < active)
++					(*nlist)++;
++				/* Remove duplicate later in list */
++				for (k = ref_idx + 1; k < *nlist; ) {
++					if (list[k] == found) {
++						memmove(&list[k], &list[k + 1],
++							(*nlist - k - 1) * sizeof(list[0]));
++						(*nlist)--;
++					} else {
++						k++;
++					}
++				}
++				ref_idx++;
++			}
++		}
++	}
++
++	/* Ensure non-empty valid ref entries up to active count */
++	if (*n_l0 == 0 && ctx->cur_pic) {
++		l0[0] = ctx->cur_pic;
++		*n_l0 = 1;
++	}
++	if (sl->vsp_slice_type == VSP_SLICE_B && *n_l1 == 0 && *n_l0 > 0) {
++		l1[0] = l0[0];
++		*n_l1 = 1;
++	}
++}
++
++static void dpb_mark_picture(struct ai35g_vsp_ctx *ctx,
++			     const struct ai35g_h264_sps *sps,
++			     const struct ai35g_h264_slice *sl)
++{
++	struct ai35g_dpb_entry *cur = ctx->cur_pic;
++	int i, num_ref = 0;
++
++	if (!cur)
++		return;
++	if (sl->nal_ref_idc == 0) {
++		cur->is_ref = false;
++		return;
++	}
++
++	if (sl->is_idr) {
++		for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++			if (&ctx->dpb[i] != cur && ctx->dpb[i].used) {
++				ctx->dpb[i].is_ref = false;
++				ctx->dpb[i].is_long_term = false;
++			}
++		}
++		cur->is_ref = true;
++		if (sl->long_term_reference_flag) {
++			cur->is_long_term = true;
++			cur->long_term_frame_idx = 0;
++			ctx->max_long_term_frame_idx = 0;
++		} else {
++			cur->is_long_term = false;
++			ctx->max_long_term_frame_idx = ~0U;
++		}
++		return;
++	}
++
++	if (sl->adaptive_ref_pic_marking_mode_flag) {
++		bool cur_lt = false;
++
++		for (i = 0; i < sl->num_mmco; i++) {
++			const struct ai35g_h264_mmco *m = &sl->mmco[i];
++			int k;
++
++			switch (m->opcode) {
++			case 1: {
++				s32 target = (s32)sl->frame_num - (s32)(m->arg1 + 1);
++
++				dpb_update_pic_nums(ctx, sps, sl->frame_num);
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (ctx->dpb[k].used && ctx->dpb[k].is_ref &&
++					    !ctx->dpb[k].is_long_term &&
++					    ctx->dpb[k].pic_num == target) {
++						ctx->dpb[k].is_ref = false;
++						break;
++					}
++				}
++				break;
++			}
++			case 2:
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (ctx->dpb[k].used && ctx->dpb[k].is_ref &&
++					    ctx->dpb[k].is_long_term &&
++					    ctx->dpb[k].long_term_frame_idx == m->arg1)
++						ctx->dpb[k].is_ref = false;
++				}
++				break;
++			case 3: {
++				s32 target = (s32)sl->frame_num - (s32)(m->arg1 + 1);
++
++				dpb_update_pic_nums(ctx, sps, sl->frame_num);
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (ctx->dpb[k].used && ctx->dpb[k].is_ref &&
++					    ctx->dpb[k].is_long_term &&
++					    ctx->dpb[k].long_term_frame_idx == m->arg2)
++						ctx->dpb[k].is_ref = false;
++				}
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (ctx->dpb[k].used && ctx->dpb[k].is_ref &&
++					    !ctx->dpb[k].is_long_term &&
++					    ctx->dpb[k].pic_num == target) {
++						ctx->dpb[k].is_long_term = true;
++						ctx->dpb[k].long_term_frame_idx = m->arg2;
++						break;
++					}
++				}
++				break;
++			}
++			case 4:
++				ctx->max_long_term_frame_idx = (m->arg1 == 0) ? ~0U : (m->arg1 - 1);
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (ctx->dpb[k].used && ctx->dpb[k].is_ref &&
++					    ctx->dpb[k].is_long_term &&
++					    (ctx->max_long_term_frame_idx == ~0U ||
++					     ctx->dpb[k].long_term_frame_idx > ctx->max_long_term_frame_idx))
++						ctx->dpb[k].is_ref = false;
++				}
++				break;
++			case 5:
++				for (k = 0; k < AI35G_VSP_DPB_SIZE; k++) {
++					if (&ctx->dpb[k] != cur && ctx->dpb[k].used) {
++						ctx->dpb[k].is_ref = false;
++						ctx->dpb[k].is_long_term = false;
++					}
++				}
++				ctx->max_long_term_frame_idx = ~0U;
++				ctx->prev_poc_msb = 0;
++				ctx->prev_poc_lsb = 0;
++				ctx->prev_frame_num = 0;
++				ctx->prev_frame_num_offset = 0;
++				break;
++			case 6:
++				cur_lt = true;
++				cur->is_long_term = true;
++				cur->long_term_frame_idx = m->arg1;
++				break;
++			}
++		}
++		cur->is_ref = true;
++		if (!cur_lt)
++			cur->is_long_term = false;
++	} else {
++		/* Sliding window */
++		u32 max_ref = max_t(u32, 1, sps->max_num_ref_frames);
++
++		dpb_update_pic_nums(ctx, sps, sl->frame_num);
++		for (i = 0; i < AI35G_VSP_DPB_SIZE; i++)
++			if (&ctx->dpb[i] != cur && ctx->dpb[i].used && ctx->dpb[i].is_ref)
++				num_ref++;
++		while (num_ref >= (int)max_ref) {
++			struct ai35g_dpb_entry *oldest = NULL;
++
++			for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++				struct ai35g_dpb_entry *e = &ctx->dpb[i];
++
++				if (e != cur && e->used && e->is_ref && !e->is_long_term) {
++					if (!oldest || e->frame_num_wrap < oldest->frame_num_wrap)
++						oldest = e;
++				}
++			}
++			if (!oldest)
++				break;
++			oldest->is_ref = false;
++			num_ref--;
++		}
++		cur->is_ref = true;
++		cur->is_long_term = false;
++	}
++
++	/* Free any slot that is neither ref nor waiting output */
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++		if (&ctx->dpb[i] != cur && ctx->dpb[i].used &&
++		    !ctx->dpb[i].is_ref && !ctx->dpb[i].output_needed)
++			dpb_release_entry(ctx, &ctx->dpb[i]);
++	}
++}
++
++/* ---------------- Scaling Matrix Programmer ---------------- */
++
++static void program_pred_weights(struct ai35g_vsp_dev *vsp,
++				 const struct ai35g_h264_slice *sl,
++				 bool use_wp)
++{
++	int j;
++
++	for (j = 0; j < 16; j++) {
++		u32 w0 = 0, o0 = 0, w1 = 0, o1 = 0;
++
++		if (use_wp) {
++			w0 = ((u32)sl->weight_l0[j][0] & 0x1ff) |
++			     (((u32)sl->weight_l0[j][1] & 0x1ff) << 9) |
++			     (((u32)sl->weight_l0[j][2] & 0x1ff) << 18);
++			o0 = ((u32)sl->offset_l0[j][0] & 0xff) |
++			     (((u32)sl->offset_l0[j][1] & 0xff) << 8) |
++			     (((u32)sl->offset_l0[j][2] & 0xff) << 16);
++			w1 = ((u32)sl->weight_l1[j][0] & 0x1ff) |
++			     (((u32)sl->weight_l1[j][1] & 0x1ff) << 9) |
++			     (((u32)sl->weight_l1[j][2] & 0x1ff) << 18);
++			o1 = ((u32)sl->offset_l1[j][0] & 0xff) |
++			     (((u32)sl->offset_l1[j][1] & 0xff) << 8) |
++			     (((u32)sl->offset_l1[j][2] & 0xff) << 16);
++		}
++		writel_relaxed(w0, vsp->base + VSP_PRED_WEIGHT_L0_BASE + j * 8);
++		writel_relaxed(o0, vsp->base + VSP_PRED_WEIGHT_L0_BASE + j * 8 + 4);
++		writel_relaxed(w1, vsp->base + VSP_PRED_WEIGHT_L1_BASE + j * 8);
++		writel_relaxed(o1, vsp->base + VSP_PRED_WEIGHT_L1_BASE + j * 8 + 4);
++	}
++}
++
++static void program_scaling_matrices(struct ai35g_vsp_dev *vsp,
++				     const struct ai35g_h264_sps *sps,
++				     const struct ai35g_h264_pps *pps)
++{
++	u8 m4[6][16], m8[2][64];
++	u32 off;
++	int i, j;
++
++	for (off = VSP_SCALING_MAT_BASE; off < VSP_SCALING_MAT_END; off += 4)
++		writel_relaxed(0, vsp->base + off);
++
++	if (!sps->scaling_matrix_present && !pps->scaling_matrix_present)
++		return;
++
++	/* H.264 Table 7-2 scaling list fallback rule (SPS then PPS) */
++	memset(m4, 16, sizeof(m4));
++	memset(m8, 16, sizeof(m8));
++	if (sps->scaling_matrix_present) {
++		for (i = 0; i < 6; i++) {
++			const u8 *def = (i < 3) ? h264_default_4x4_intra : h264_default_4x4_inter;
++
++			if (sps->scaling_4x4_present & BIT(i))
++				memcpy(m4[i], (sps->scaling_4x4_default & BIT(i)) ? def : sps->scaling_list_4x4[i], 16);
++			else if (i == 0 || i == 3)
++				memcpy(m4[i], def, 16);
++			else
++				memcpy(m4[i], m4[i - 1], 16);
++		}
++		for (i = 0; i < 2; i++) {
++			const u8 *def = (i == 0) ? h264_default_8x8_intra : h264_default_8x8_inter;
++
++			if (sps->scaling_8x8_present & BIT(i))
++				memcpy(m8[i], (sps->scaling_8x8_default & BIT(i)) ? def : sps->scaling_list_8x8[i], 64);
++			else
++				memcpy(m8[i], def, 64);
++		}
++	}
++	if (pps->scaling_matrix_present) {
++		for (i = 0; i < 6; i++) {
++			const u8 *def = (i < 3) ? h264_default_4x4_intra : h264_default_4x4_inter;
++
++			if (pps->scaling_4x4_present & BIT(i))
++				memcpy(m4[i], (pps->scaling_4x4_default & BIT(i)) ? def : pps->scaling_list_4x4[i], 16);
++			else if (!sps->scaling_matrix_present && (i == 0 || i == 3))
++				memcpy(m4[i], def, 16);
++			else if (i != 0 && i != 3)
++				memcpy(m4[i], m4[i - 1], 16);
++		}
++		for (i = 0; i < 2; i++) {
++			const u8 *def = (i == 0) ? h264_default_8x8_intra : h264_default_8x8_inter;
++
++			if (pps->scaling_8x8_present & BIT(i))
++				memcpy(m8[i], (pps->scaling_8x8_default & BIT(i)) ? def : pps->scaling_list_8x8[i], 64);
++			else if (!sps->scaling_matrix_present)
++				memcpy(m8[i], def, 64);
++		}
++	}
++
++	/* 0x1400: 4x4 inter (3..5), 0x1440: 4x4 intra (0..2) */
++	for (i = 0; i < 3; i++) {
++		for (j = 0; j < 16; j += 4) {
++			u32 vp = m4[3 + i][j] | ((u32)m4[3 + i][j + 1] << 8) |
++				 ((u32)m4[3 + i][j + 2] << 16) | ((u32)m4[3 + i][j + 3] << 24);
++			u32 vi = m4[i][j] | ((u32)m4[i][j + 1] << 8) |
++				 ((u32)m4[i][j + 2] << 16) | ((u32)m4[i][j + 3] << 24);
++
++			writel_relaxed(vp, vsp->base + 0x1400 + i * 16 + j);
++			writel_relaxed(vi, vsp->base + 0x1440 + i * 16 + j);
++		}
++	}
++	/* 0x1480: 8x8 inter (1), 0x1500: 8x8 intra (0) */
++	for (j = 0; j < 64; j += 4) {
++		u32 vp = m8[1][j] | ((u32)m8[1][j + 1] << 8) |
++			 ((u32)m8[1][j + 2] << 16) | ((u32)m8[1][j + 3] << 24);
++		u32 vi = m8[0][j] | ((u32)m8[0][j + 1] << 8) |
++			 ((u32)m8[0][j + 2] << 16) | ((u32)m8[0][j + 3] << 24);
++
++		writel_relaxed(vp, vsp->base + 0x1480 + j);
++		writel_relaxed(vi, vsp->base + 0x1500 + j);
++	}
++}
++
++static void program_ref_index_table(struct ai35g_vsp_dev *vsp, u32 base_reg,
++				    struct ai35g_dpb_entry *list[16], int n)
++{
++	u8 idx[16];
++	int i;
++
++	for (i = 0; i < 16; i++)
++		idx[i] = (i < n && list[i]) ? (list[i]->slot_idx & 0x3f) : 0x3f;
++
++	writel_relaxed((idx[0] << 0) | (idx[1] << 6) | (idx[2] << 12) |
++		       (idx[3] << 18) | (idx[4] << 24) | ((idx[15] & 3) << 30),
++		       vsp->base + base_reg);
++	writel_relaxed((idx[5] << 0) | (idx[6] << 6) | (idx[7] << 12) |
++		       (idx[8] << 18) | (idx[9] << 24) | (((idx[15] >> 2) & 3) << 30),
++		       vsp->base + base_reg + 4);
++	writel_relaxed((idx[10] << 0) | (idx[11] << 6) | (idx[12] << 12) |
++		       (idx[13] << 18) | (idx[14] << 24) | (((idx[15] >> 4) & 3) << 30),
++		       vsp->base + base_reg + 8);
++}
++
++/* ---------------- Context Pool Allocation ---------------- */
++
++void ai35g_h264_ctx_init(struct ai35g_vsp_ctx *ctx)
++{
++	ctx->active_sps_id = -1;
++	ctx->active_pps_id = -1;
++	ctx->max_long_term_frame_idx = ~0U;
++	ctx->max_dpb_frames = 4;
++	ctx->need_new_pic_cap = true;
++	{ int i; for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) ctx->dpb[i].slot_idx = (u8)i; }
++}
++
++void ai35g_h264_free_pools(struct ai35g_vsp_ctx *ctx)
++{
++	int i;
++
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++		ctx->dpb[i].colmv_va = NULL;
++		ctx->dpb[i].colmv_pa = 0;
++	}
++	if (ctx->colmv_pool_va) {
++		dma_free_coherent(ctx->vsp->dev, ctx->colmv_pool_size,
++				  ctx->colmv_pool_va, ctx->colmv_pool_pa);
++		ctx->colmv_pool_va = NULL;
++		ctx->colmv_pool_pa = 0;
++		ctx->colmv_pool_size = 0;
++	}
++}
++
++void ai35g_h264_ctx_cleanup(struct ai35g_vsp_ctx *ctx)
++{
++	ai35g_h264_reset_dpb(ctx);
++	ai35g_h264_free_pools(ctx);
++	if (ctx->bs_va) {
++		dma_free_coherent(ctx->vsp->dev, ctx->bs_size,
++				  ctx->bs_va, ctx->bs_pa);
++		ctx->bs_va = NULL;
++		ctx->bs_pa = 0;
++		ctx->bs_size = 0;
++	}
++}
++
++int ai35g_h264_alloc_pools(struct ai35g_vsp_ctx *ctx)
++{
++	u32 mb_w = ALIGN(ctx->cap_w, 16) / 16;
++	u32 mb_h = ALIGN(ctx->cap_h, 16) / 16;
++	size_t slot_sz = ALIGN(mb_w * mb_h * 80 + 1024, 64);
++	size_t total = slot_sz * AI35G_VSP_DPB_SIZE;
++	int i;
++
++	if (!ctx->bs_va) {
++		ctx->bs_size = AI35G_VSP_OUT_BUF_SIZE + 2048;
++		ctx->bs_va = dma_alloc_coherent(ctx->vsp->dev, ctx->bs_size,
++						&ctx->bs_pa, GFP_KERNEL);
++		if (!ctx->bs_va)
++			return -ENOMEM;
++	}
++
++	if (ctx->colmv_pool_va && ctx->colmv_slot_size == slot_sz)
++		return 0;
++
++	ai35g_h264_free_pools(ctx);
++	ctx->colmv_pool_va = dma_alloc_coherent(ctx->vsp->dev, total,
++						&ctx->colmv_pool_pa, GFP_KERNEL);
++	if (!ctx->colmv_pool_va)
++		return -ENOMEM;
++	memset(ctx->colmv_pool_va, 0, total);
++	ctx->colmv_slot_size = slot_sz;
++	ctx->colmv_pool_size = total;
++	for (i = 0; i < AI35G_VSP_DPB_SIZE; i++) {
++		ctx->dpb[i].colmv_va = (u8 *)ctx->colmv_pool_va + i * slot_sz;
++		ctx->dpb[i].colmv_pa = ctx->colmv_pool_pa + i * slot_sz;
++	}
++	return 0;
++}
++
++/* ---------------- Hardware Slice Decode ---------------- */
++
++static int hw_decode_slice(struct ai35g_vsp_ctx *ctx,
++			   const struct ai35g_h264_sps *sps,
++			   const struct ai35g_h264_pps *pps,
++			   const struct ai35g_h264_slice *sl,
++			   const u8 *nal, size_t nal_len, bool first_slice)
++{
++	struct ai35g_vsp_dev *vsp = ctx->vsp;
++	struct ai35g_dpb_entry *cur = ctx->cur_pic;
++	struct ai35g_dpb_entry *l0[16] = {}, *l1[16] = {};
++	int n_l0 = 0, n_l1 = 0, i, ret;
++	u32 num_mbs = sps->width_mbs * sps->height_mbs;
++	u32 first_mb_x = sl->first_mb_in_slice % sps->width_mbs;
++	u32 first_mb_y = sl->first_mb_in_slice / sps->width_mbs;
++	u32 info0, info1, info2, info3, lt_mask = 0;
++	u32 raw = 0, mb = 0;
++	u32 actual_l0, actual_l1, use_wp;
++	size_t bs_copy_len = min(nal_len, ctx->bs_size - 1040);
++
++	build_ref_lists(ctx, sps, sl, l0, &n_l0, l1, &n_l1);
++	actual_l0 = (sl->vsp_slice_type == VSP_SLICE_I) ? 0 :
++		    min_t(u32, n_l0, sl->num_ref_idx_l0_active);
++	actual_l1 = (sl->vsp_slice_type != VSP_SLICE_B) ? 0 :
++		    min_t(u32, n_l1, sl->num_ref_idx_l1_active);
++
++	/* Copy single NAL to 8-byte-aligned bounce buffer + sentinel + zero tail */
++	memcpy(ctx->bs_va, nal, bs_copy_len);
++	((u8 *)ctx->bs_va)[bs_copy_len + 0] = 0xf4;
++	((u8 *)ctx->bs_va)[bs_copy_len + 1] = 0xf3;
++	((u8 *)ctx->bs_va)[bs_copy_len + 2] = 0xf2;
++	((u8 *)ctx->bs_va)[bs_copy_len + 3] = 0xf1;
++	memset((u8 *)ctx->bs_va + bs_copy_len + 4, 0, 1024);
++	wmb();
++
++	mutex_lock(&vsp->hw_lock);
++	ret = pm_runtime_resume_and_get(vsp->dev);
++	if (ret < 0) {
++		mutex_unlock(&vsp->hw_lock);
++		return ret;
++	}
++
++	ret = ai35g_vsp_reset(vsp);
++	if (ret)
++		goto out_put;
++
++	writel_relaxed(0x00030828, vsp->base + VSP_CFG0);
++	writel_relaxed(0x00050000, vsp->base + VSP_CFG1);
++	writel_relaxed(0x00000004, vsp->base + VSP_GLB_CFG2);
++
++	/* Load slice into BSM starting at byte 0 (NAL header byte) */
++	ret = ai35g_vsp_bsm_load_decode(vsp, ctx->bs_pa, (u32)bs_copy_len, 0);
++	if (ret)
++		goto out_put;
++
++	ret = ai35g_vsp_bsm_skip_bits(vsp, sl->hdr_bits);
++	if (ret)
++		goto out_put;
++
++	/* Recon + CAVLC coeff_token table */
++	writel_relaxed((u32)(cur->cap->y_pa >> 3), vsp->base + VSP_REC_Y);
++	writel_relaxed((u32)(cur->cap->uv_pa >> 3), vsp->base + VSP_REC_UV);
++	writel_relaxed((u32)(cur->colmv_pa >> 3), vsp->base + VSP_REC_COLMV);
++	writel_relaxed((u32)(vsp->huff_pa >> 3), vsp->base + VSP_HUFF_TAB_TOKEN);
++	if (first_slice)
++		writel_relaxed(0x45, vsp->base + VSP_FRAME_CTRL);
++
++	/* Populate L0/L1 reference addresses, POCs & long-term bitmask */
++	for (i = 0; i < 16; i++) {
++		struct ai35g_dpb_entry *r0 = (i < n_l0 && l0[i]) ? l0[i] : cur;
++		struct ai35g_dpb_entry *r1 = (i < n_l1 && l1[i]) ? l1[i] : cur;
++
++		writel_relaxed((u32)(r0->cap->y_pa >> 3), vsp->base + VSP_L0_Y_BASE + i * 4);
++		writel_relaxed((u32)(r0->cap->uv_pa >> 3), vsp->base + VSP_L0_UV_BASE + i * 4);
++		writel_relaxed((u32)(r0->colmv_pa >> 3), vsp->base + VSP_L0_COLMV_BASE + i * 4);
++		writel_relaxed((u32)(r1->cap->y_pa >> 3), vsp->base + VSP_L1_Y_BASE + i * 4);
++		writel_relaxed((u32)(r1->cap->uv_pa >> 3), vsp->base + VSP_L1_UV_BASE + i * 4);
++		writel_relaxed((u32)(r1->colmv_pa >> 3), vsp->base + VSP_L1_COLMV_BASE + i * 4);
++
++		writel_relaxed((u32)((i < n_l0 && l0[i]) ? l0[i]->poc : 0),
++			       vsp->base + VSP_REF_L0_POC_BASE + i * 4);
++		writel_relaxed((u32)((i < n_l1 && l1[i]) ? l1[i]->poc : 0),
++			       vsp->base + VSP_REF_L1_POC_BASE + i * 4);
++
++		if (i < n_l0 && l0[i] && l0[i]->is_long_term)
++			lt_mask |= BIT(i);
++		else if (i >= n_l0)
++			lt_mask |= BIT(i);
++		if (i < n_l1 && l1[i] && l1[i]->is_long_term)
++			lt_mask |= BIT(16 + i);
++		else if (i >= n_l1)
++			lt_mask |= BIT(16 + i);
++	}
++	use_wp = ((sl->vsp_slice_type == VSP_SLICE_B && pps->weighted_bipred_idc > 0) ||
++		  (sl->vsp_slice_type == VSP_SLICE_P && pps->weighted_pred_flag)) ? 1 : 0;
++	writel_relaxed(lt_mask, vsp->base + VSP_REF_LT_MASK);
++	writel_relaxed((u32)sl->luma_log2_weight_denom |
++		       ((u32)sl->chroma_log2_weight_denom << 8),
++		       vsp->base + VSP_PRED_WEIGHT);
++
++	program_ref_index_table(vsp, VSP_REF_LIST0_0, l0, n_l0);
++	program_ref_index_table(vsp, VSP_REF_LIST0_0 + 12, l1, n_l1);
++	program_pred_weights(vsp, sl, use_wp);
++	program_scaling_matrices(vsp, sps, pps);
++
++	if (pps->entropy_coding_mode_flag)
++		ai35g_vsp_init_cabac_ctx(vsp, sl->vsp_slice_type,
++					 sl->cabac_init_idc, sl->slice_qp);
++
++	writel_relaxed((sps->height_mbs << 8) | sps->width_mbs,
++		       vsp->base + VSP_PIC_SIZE_IN_MBS);
++
++	info0 = BIT(31) |
++		(((u32)clamp(sl->slice_qp, 0, 51) & 0x7f) << 25) |
++		(((u32)0 & 0x1ff) << 16) |
++		((num_mbs & 0x1fff) << 3) |
++		(sl->vsp_slice_type & 7);
++	writel_relaxed(info0, vsp->base + VSP_SLICE_INFO0);
++	writel_relaxed((u32)bs_copy_len & 0xfffff, vsp->base + VSP_SLICE_BS_LEN);
++
++	info1 = ((sps->profile_idc != 0x42) ? BIT(31) : 0) |
++		((sps->scaling_matrix_present || pps->scaling_matrix_present) ? BIT(29) : 0) |
++		((sl->first_mb_in_slice & 0x1fff) << 16) |
++		((first_mb_y & 0x7f) << 8) |
++		(first_mb_x & 0x7f);
++	writel_relaxed(info1, vsp->base + VSP_SLICE_INFO1);
++
++	info2 = ((u32)sl->slice_alpha_c0_offset & 0x1f) |
++		(((u32)sl->slice_beta_offset & 0x1f) << 5) |
++		((pps->constrained_intra_pred_flag ? 1U : 0U) << 10) |
++		((sl->direct_spatial_mv_pred_flag ? 1U : 0U) << 11) |
++		((sps->direct_8x8_inference_flag ? 1U : 0U) << 12) |
++		((pps->transform_8x8_mode_flag ? 1U : 0U) << 13) |
++		((pps->entropy_coding_mode_flag ? 1U : 0U) << 14) |
++		(use_wp << 15) |
++		((pps->weighted_pred_flag ? 1U : 0U) << 16) |
++		(((u32)pps->weighted_bipred_idc & 3) << 17) |
++		(((u32)sl->disable_deblocking_filter_idc & 3) << 19);
++	writel_relaxed(info2, vsp->base + VSP_SLICE_INFO2);
++
++	info3 = ((u32)pps->chroma_qp_index_offset & 0x1f) |
++		(((u32)pps->second_chroma_qp_index_offset & 0x1f) << 5) |
++		(((u32)(sl->num_ref_idx_l0_active - 1) & 0x1f) << 10) |
++		(((u32)(sl->num_ref_idx_l1_active - 1) & 0x1f) << 15) |
++		((actual_l0 & 0x1f) << 20) |
++		((actual_l1 & 0x1f) << 25);
++	writel_relaxed(info3, vsp->base + VSP_SLICE_INFO3);
++	writel_relaxed((u32)cur->poc, vsp->base + VSP_SLICE_POC);
++
++	ret = ai35g_vsp_kick_and_wait(vsp, first_slice, &raw, &mb);
++	if (ret) {
++		vsp->decode_errors++;
++		dev_warn_ratelimited(vsp->dev,
++				     "slice decode err=%d prof=0x%x st=%d cabac=%d %ux%u raw=0x%x mb=0x%x\n",
++				     ret, sps->profile_idc, sl->vsp_slice_type,
++				     pps->entropy_coding_mode_flag,
++				     sps->coded_width, sps->coded_height, raw, mb);
++	}
++
++	vsp->last_w = sps->coded_width;
++	vsp->last_h = sps->coded_height;
++	vsp->last_profile = sps->profile_idc;
++
++out_put:
++	pm_runtime_mark_last_busy(vsp->dev);
++	pm_runtime_put_autosuspend(vsp->dev);
++	mutex_unlock(&vsp->hw_lock);
++	return ret;
++}
++
++/* ---------------- Annex-B Access Unit Entry Point ---------------- */
++
++static const u8 *find_startcode(const u8 *p, const u8 *end, int *sc_len)
++{
++	while (p + 3 <= end) {
++		if (p[0] == 0 && p[1] == 0) {
++			if (p[2] == 1) {
++				*sc_len = 3;
++				return p;
++			}
++			if (p + 4 <= end && p[2] == 0 && p[3] == 1) {
++				*sc_len = 4;
++				return p;
++			}
++		}
++		p++;
++	}
++	return NULL;
++}
++
++int ai35g_h264_process_au(struct ai35g_vsp_ctx *ctx, const u8 *data, size_t len,
++			  u64 timestamp, bool *src_changed, bool *consumed)
++{
++	const u8 *p = data, *end = data + len;
++	struct ai35g_h264_slice *last_sl, *sl_tmp;
++	const struct ai35g_h264_sps *last_sps = NULL;
++	const struct ai35g_h264_pps *last_pps = NULL;
++	bool decoded_any_slice = false;
++	bool first_slice_of_pic = true;
++	int ret = 0;
++
++	*src_changed = false;
++	*consumed = true;
++
++	last_sl = kzalloc(sizeof(*last_sl) * 2, GFP_KERNEL);
++	if (!last_sl)
++		return -ENOMEM;
++	sl_tmp = last_sl + 1;
++
++	while (p < end) {
++		int sc_len = 0, next_sc = 0;
++		const u8 *sc = find_startcode(p, end, &sc_len);
++		const u8 *nal, *next;
++		size_t nal_len;
++		u8 nal_type;
++
++		if (!sc)
++			break;
++		nal = sc + sc_len;
++		if (nal >= end)
++			break;
++		next = find_startcode(nal, end, &next_sc);
++		nal_len = next ? (size_t)(next - nal) : (size_t)(end - nal);
++		p = next ? next : end;
++
++		while (nal_len > 0 && nal[nal_len - 1] == 0x00)
++			nal_len--;
++		if (nal_len == 0)
++			continue;
++
++		nal_type = nal[0] & 0x1f;
++		if (nal_type == 7) { /* SPS */
++			if (parse_sps(ctx, nal, nal_len) == 0) {
++				/* Check if resolution / crop changed */
++				struct ai35g_h264_sps *s = NULL;
++				int sid = -1, k;
++
++				for (k = 0; k < AI35G_VSP_MAX_SPS; k++)
++					if (ctx->sps[k].valid)
++						sid = k;
++				if (sid >= 0)
++					s = &ctx->sps[sid];
++				if (s && (!ctx->src_change_sent ||
++					  s->coded_width != ctx->cap_w ||
++					  s->coded_height != ctx->cap_h ||
++					  s->crop_width != ctx->crop_w ||
++					  s->crop_height != ctx->crop_h)) {
++					bool need_reconf = (s->coded_width != ctx->cap_w ||
++							    s->coded_height != ctx->cap_h);
++					ctx->cap_w = s->coded_width;
++					ctx->cap_h = s->coded_height;
++					ctx->cap_stride = s->coded_width;
++					ctx->cap_sizeimage = ctx->cap_stride * ctx->cap_h * 3 / 2;
++					ctx->crop_left = s->crop_left;
++					ctx->crop_top = s->crop_top;
++					ctx->crop_w = s->crop_width;
++					ctx->crop_h = s->crop_height;
++					ctx->max_dpb_frames = clamp_t(u32, s->max_num_ref_frames, 1, 12);
++					ctx->active_sps_id = s->sps_id;
++					ai35g_vsp_notify_source_change(ctx, need_reconf);
++					*src_changed = true;
++					/* Keep this buffer pending if IDR follows and CAPTURE is not ready */
++				}
++			}
++		} else if (nal_type == 8) { /* PPS */
++			parse_pps(ctx, nal, nal_len);
++		} else if (nal_type == 1 || nal_type == 5) { /* Slice */
++			const struct ai35g_h264_sps *sps;
++			const struct ai35g_h264_pps *pps;
++
++			if (ctx->awaiting_cap_reconf) {
++				*consumed = false;
++				kfree(last_sl);
++				return 0;
++			}
++			if (parse_slice_header(ctx, nal, nal_len, sl_tmp, &sps, &pps))
++				continue;
++
++			if (sl_tmp->is_idr)
++				ctx->has_idr = true;
++			if (!ctx->has_idr && sl_tmp->vsp_slice_type != VSP_SLICE_I)
++				continue; /* wait for first IDR/I-frame */
++
++			if (sl_tmp->first_mb_in_slice == 0 || !ctx->cur_pic) {
++				struct ai35g_cap_slot *cap;
++
++				/* Finish previous picture if it had no explicit boundary */
++				if (decoded_any_slice && ctx->cur_pic) {
++					dpb_mark_picture(ctx, last_sps, last_sl);
++					dpb_bump_if_needed(ctx, false);
++					ctx->cur_pic = NULL;
++				}
++				if (ai35g_h264_alloc_pools(ctx)) {
++					*consumed = false;
++					kfree(last_sl);
++					return -ENOMEM;
++				}
++				cap = ai35g_vsp_acquire_cap_slot(ctx);
++				if (!cap) {
++					*consumed = false;
++					kfree(last_sl);
++					return -EAGAIN;
++				}
++				if (sl_tmp->is_idr && !sl_tmp->no_output_of_prior_pics_flag)
++					ai35g_h264_drain_dpb(ctx, false);
++				else if (sl_tmp->is_idr)
++					ai35g_h264_reset_dpb(ctx);
++				ctx->has_idr = ctx->has_idr || sl_tmp->is_idr;
++
++				ctx->cur_pic = dpb_alloc_slot(ctx);
++				ctx->cur_pic->used = true;
++				ctx->cur_pic->is_ref = (sl_tmp->nal_ref_idc != 0);
++				ctx->cur_pic->is_long_term = false;
++				ctx->cur_pic->output_needed = true;
++				ctx->cur_pic->cap = cap;
++				cap->ref_count++;
++				ctx->cur_pic->poc = calc_poc(ctx, sps, sl_tmp);
++				ctx->cur_pic->frame_num = sl_tmp->frame_num;
++				ctx->cur_pic->timestamp = timestamp;
++				ctx->cur_pic->keyframe = sl_tmp->is_idr;
++				first_slice_of_pic = true;
++			}
++
++			ret = hw_decode_slice(ctx, sps, pps, sl_tmp, nal, nal_len,
++					      first_slice_of_pic);
++			first_slice_of_pic = false;
++			decoded_any_slice = true;
++			*last_sl = *sl_tmp;
++			last_sps = sps;
++			last_pps = pps;
++		}
++	}
++
++	if (decoded_any_slice && ctx->cur_pic && last_sps) {
++		dpb_mark_picture(ctx, last_sps, last_sl);
++		ctx->vsp->frames_decoded++;
++		dpb_bump_if_needed(ctx, false);
++		ctx->cur_pic = NULL;
++	}
++	kfree(last_sl);
++	return ret;
++}
+diff --git a/drivers/media/platform/sprd/ai35g_vsp_hw.c b/drivers/media/platform/sprd/ai35g_vsp_hw.c
+new file mode 100644
+index 000000000..55165ae81
+--- /dev/null
++++ b/drivers/media/platform/sprd/ai35g_vsp_hw.c
+@@ -0,0 +1,563 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * UNISOC SharkLE / SC9832E VSP hardware bringup, power/reset, BSM & selftest.
++ */
++
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/iopoll.h>
++#include <linux/ktime.h>
++#include <linux/pm_runtime.h>
++#include <linux/seq_file.h>
++
++#include "ai35g_vsp.h"
++
++/*
++ * H.264 / AVC Table 9-5 CAVLC coeff_token lookup table (276 bytes),
++ * packed as (trailing_ones << 6) | total_coeff for the SharkLE VSP VLD.
++ */
++static const u8 ai35g_h264_cavlc_token_tab[276] = {
++	0x01, 0xc7, 0x41, 0x00, 0x41, 0xc6, 0x00, 0x41, 0x00, 0xc5, 0x00, 0x82, 0x00, 0xc4, 0x00, 0x00,
++	0x02, 0xc3, 0xc4, 0x42, 0x42, 0x82, 0xc3, 0x01, 0x82, 0x41, 0x82, 0xc3, 0x00, 0x00, 0x82, 0xc3,
++	0x03, 0x45, 0xc6, 0xc5, 0x43, 0x85, 0x83, 0x83, 0x83, 0x44, 0x43, 0xc4, 0xc3, 0x84, 0x01, 0xc4,
++	0x04, 0x43, 0xc5, 0xc6, 0x44, 0xc8, 0xc5, 0x84, 0x84, 0x83, 0x42, 0x43, 0xc4, 0x42, 0x42, 0x02,
++	0x05, 0x03, 0xc7, 0xc7, 0x45, 0x87, 0x84, 0x85, 0x85, 0x47, 0x44, 0x44, 0xc5, 0x02, 0x02, 0x03,
++	0x06, 0xc9, 0xc8, 0xc8, 0x46, 0x86, 0x85, 0x86, 0x86, 0x46, 0x45, 0x45, 0xc6, 0x01, 0x03, 0x04,
++	0x07, 0x07, 0x05, 0xc9, 0x47, 0x06, 0x86, 0x87, 0x87, 0x89, 0x46, 0x46, 0xc7, 0x05, 0x04, 0x05,
++	0x08, 0xca, 0xc9, 0x00, 0x48, 0x88, 0x87, 0x00, 0x88, 0x48, 0x47, 0x00, 0xc8, 0x04, 0x06, 0x00,
++	0x09, 0xcc, 0xcb, 0x08, 0x49, 0x8b, 0x89, 0x89, 0x89, 0x4a, 0x49, 0x48, 0xc9, 0x09, 0x08, 0x07,
++	0x0a, 0xcb, 0xca, 0xca, 0x4a, 0x8a, 0x88, 0x88, 0x8a, 0x49, 0x48, 0x47, 0xca, 0x08, 0x07, 0x06,
++	0x0b, 0x0c, 0x0b, 0xcc, 0x4b, 0x8d, 0x8b, 0x8b, 0x8b, 0x4c, 0x4b, 0x4a, 0xcb, 0x0b, 0x0a, 0x0a,
++	0x0c, 0xcd, 0xcc, 0xcb, 0x4c, 0x8c, 0x8a, 0x8a, 0x8c, 0x4b, 0x4a, 0x49, 0xcc, 0x0a, 0x09, 0x09,
++	0x0d, 0x4f, 0xce, 0xce, 0x4d, 0x0e, 0x8d, 0x8d, 0x8d, 0xce, 0x4d, 0x4c, 0xcd, 0x8e, 0x0d, 0x0c,
++	0x0e, 0x4e, 0xcd, 0xcd, 0x4e, 0x0d, 0x8c, 0x8c, 0x8e, 0x4d, 0x4c, 0x4b, 0xce, 0x4d, 0x0c, 0x0b,
++	0x0f, 0x50, 0x4f, 0xd0, 0x4f, 0x0f, 0x0f, 0x8f, 0x8f, 0xcf, 0x8f, 0x4f, 0xcf, 0x8f, 0x4e, 0x0e,
++	0x10, 0xd0, 0x8e, 0xcf, 0x50, 0x90, 0x8e, 0x8e, 0x90, 0x10, 0x0e, 0x4e, 0xd0, 0x00, 0x0e, 0x0d,
++	0x00, 0x00, 0xd0, 0x10, 0x00, 0x00, 0x90, 0x90, 0x00, 0x00, 0x50, 0x50, 0x00, 0x00, 0x10, 0x0f,
++	0x00, 0x00, 0xcf, 0x4d,
++};
++
++static const u8 ai35g_test_idr_nal[] = {
++	0x00, 0x00, 0x00, 0x01,
++	0x65, 0x88, 0x84, 0x3a, 0x11, 0x8a, 0x00, 0x02,
++	0x10, 0xf1, 0xc0, 0x00, 0x40, 0xd6, 0x38, 0x00,
++	0x08, 0x6f, 0x49, 0xc9, 0xc9, 0xc9, 0xc9, 0xc9,
++	0xc9, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7,
++	0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75,
++	0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d,
++	0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7,
++	0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75,
++	0xd7, 0x5d, 0x75, 0xe0,
++};
++
++static inline u32 vsp_read(struct ai35g_vsp_dev *vsp, u32 reg)
++{
++	return readl_relaxed(vsp->base + reg);
++}
++
++static inline void vsp_write(struct ai35g_vsp_dev *vsp, u32 reg, u32 val)
++{
++	writel_relaxed(val, vsp->base + reg);
++}
++
++int ai35g_vsp_hw_init_tables(struct ai35g_vsp_dev *vsp)
++{
++	vsp->huff_va = dma_alloc_coherent(vsp->dev, 512, &vsp->huff_pa, GFP_KERNEL);
++	if (!vsp->huff_va)
++		return -ENOMEM;
++	memset(vsp->huff_va, 0, 512);
++	memcpy(vsp->huff_va, ai35g_h264_cavlc_token_tab,
++	       sizeof(ai35g_h264_cavlc_token_tab));
++	wmb();
++	return 0;
++}
++
++void ai35g_vsp_hw_free_tables(struct ai35g_vsp_dev *vsp)
++{
++	if (vsp->huff_va) {
++		dma_free_coherent(vsp->dev, 512, vsp->huff_va, vsp->huff_pa);
++		vsp->huff_va = NULL;
++	}
++}
++
++static void vsp_clr_irqs(struct ai35g_vsp_dev *vsp)
++{
++	u32 arm_mask = vsp_read(vsp, VSP_ARM_INT_MASK);
++
++	arm_mask &= ~VSP_ARM_INT_VSP;
++	vsp_write(vsp, VSP_ARM_INT_MASK, arm_mask);
++	vsp_write(vsp, VSP_ARM_INT_CLR, VSP_ARM_INT_VSP);
++	vsp_write(vsp, VSP_INT_MASK, 0);
++	vsp_write(vsp, VSP_INT_CLR, 0x3ffff);
++}
++
++irqreturn_t ai35g_vsp_irq_handler(int irq, void *data)
++{
++	struct ai35g_vsp_dev *vsp = data;
++	u32 int_raw, arm_raw;
++	unsigned long flags;
++
++	arm_raw = vsp_read(vsp, VSP_ARM_INT_RAW);
++	int_raw = vsp_read(vsp, VSP_INT_RAW);
++
++	if (!(int_raw & 0x3fff) && !(arm_raw & VSP_ARM_INT_VSP))
++		return IRQ_NONE;
++
++	spin_lock_irqsave(&vsp->irq_lock, flags);
++	vsp->last_arm_raw = arm_raw;
++	vsp->last_int_raw = int_raw;
++	vsp->irq_count++;
++	spin_unlock_irqrestore(&vsp->irq_lock, flags);
++
++	vsp_clr_irqs(vsp);
++	complete(&vsp->frame_done);
++	return IRQ_HANDLED;
++}
++
++int ai35g_vsp_power_on(struct ai35g_vsp_dev *vsp)
++{
++	u32 s1 = 1, s2 = 1, s3 = 1;
++	int i, ret;
++
++	if (vsp->powered)
++		return 0;
++
++	ret = regmap_update_bits(vsp->pmu_apb, REG_PMU_APB_PD_MM_TOP_CFG,
++				 MASK_PD_MM_TOP_AUTO_SHUTDOWN, 0);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(vsp->pmu_apb, REG_PMU_APB_PD_MM_TOP_CFG,
++				 MASK_PD_MM_TOP_FORCE_SHUTDOWN, 0);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < 100; i++) {
++		udelay(300);
++		regmap_read(vsp->pmu_apb, REG_PMU_APB_PWR_STATUS3_DBG, &s1);
++		regmap_read(vsp->pmu_apb, REG_PMU_APB_PWR_STATUS3_DBG, &s2);
++		regmap_read(vsp->pmu_apb, REG_PMU_APB_PWR_STATUS3_DBG, &s3);
++		if (!((s1 | s2 | s3) & MASK_PD_MM_TOP_STATE))
++			break;
++	}
++	if ((s1 | s2 | s3) & MASK_PD_MM_TOP_STATE) {
++		dev_err(vsp->dev, "PD_MM_TOP power-on timeout: 0x%x/0x%x/0x%x\n",
++			s1, s2, s3);
++		return -ETIMEDOUT;
++	}
++
++	ret = clk_prepare_enable(vsp->clk_mm_eb);
++	if (ret)
++		goto err_pmu;
++
++	ret = clk_prepare_enable(vsp->clk_ahb_eb);
++	if (ret)
++		goto err_mm_eb;
++
++	ret = clk_prepare_enable(vsp->clk_vsp);
++	if (ret)
++		goto err_ahb_eb;
++
++	vsp->powered = true;
++	ret = ai35g_vsp_reset(vsp);
++	if (ret)
++		dev_warn(vsp->dev, "initial VSP reset returned %d\n", ret);
++	return 0;
++
++err_ahb_eb:
++	clk_disable_unprepare(vsp->clk_ahb_eb);
++err_mm_eb:
++	clk_disable_unprepare(vsp->clk_mm_eb);
++err_pmu:
++	regmap_update_bits(vsp->pmu_apb, REG_PMU_APB_PD_MM_TOP_CFG,
++			   MASK_PD_MM_TOP_FORCE_SHUTDOWN,
++			   MASK_PD_MM_TOP_FORCE_SHUTDOWN);
++	return ret;
++}
++
++void ai35g_vsp_power_off(struct ai35g_vsp_dev *vsp)
++{
++	if (!vsp->powered)
++		return;
++
++	vsp_clr_irqs(vsp);
++	clk_disable_unprepare(vsp->clk_vsp);
++	clk_disable_unprepare(vsp->clk_ahb_eb);
++	clk_disable_unprepare(vsp->clk_mm_eb);
++	regmap_update_bits(vsp->pmu_apb, REG_PMU_APB_PD_MM_TOP_CFG,
++			   MASK_PD_MM_TOP_FORCE_SHUTDOWN,
++			   MASK_PD_MM_TOP_FORCE_SHUTDOWN);
++	vsp->powered = false;
++}
++
++int ai35g_vsp_reset(struct ai35g_vsp_dev *vsp)
++{
++	u32 val;
++	int ret;
++
++	regmap_update_bits(vsp->ap_ahb, REG_AP_AHB_AHB_RST,
++			   MASK_AP_AHB_VSP_SOFT_RST, MASK_AP_AHB_VSP_SOFT_RST);
++	udelay(5);
++	regmap_update_bits(vsp->ap_ahb, REG_AP_AHB_AHB_RST,
++			   MASK_AP_AHB_VSP_SOFT_RST, 0);
++	udelay(5);
++
++	vsp_write(vsp, VSP_ARM_RST, 0);
++	ret = readl_relaxed_poll_timeout(vsp->base + VSP_ARM_RST_STS, val,
++					 !(val & 0x3), 2, 50000);
++	if (ret) {
++		dev_err(vsp->dev, "VSP ARM reset timeout (sts=0x%x)\n", val);
++		return ret;
++	}
++
++	vsp_write(vsp, VSP_MMU_CFG, vsp->mmu_cfg);
++	wmb();
++	return 0;
++}
++
++int ai35g_vsp_bsm_load_decode(struct ai35g_vsp_dev *vsp, dma_addr_t bs_dma,
++			      u32 bs_len, u32 off)
++{
++	u32 val, bsm_dma = (u32)(bs_dma >> 3);
++	u32 bsm_len_padded = (bs_len + 0x400U) & 0x7ffffffcU;
++	int ret;
++
++	ret = readl_relaxed_poll_timeout(vsp->base + VSP_BSM_STS, val,
++					 !(val & VSP_BSM_STS_BUSY), 1, 50000);
++	if (ret)
++		return ret;
++
++	vsp_write(vsp, VSP_BS_BUF_START, bsm_dma);
++	vsp_write(vsp, VSP_BS_BUF_END, bsm_dma);
++	vsp_write(vsp, VSP_BSM_CMD, 6);
++	vsp_write(vsp, VSP_BSM_OFF, 0x80000000U | off);
++	vsp_write(vsp, VSP_BSM_LEN, 0x80000000U | bsm_len_padded);
++
++	ret = readl_relaxed_poll_timeout(vsp->base + VSP_BSM_RDY, val,
++					 (val & VSP_BSM_RDY_BIT), 1, 50000);
++	if (ret)
++		dev_err(vsp->dev, "BSM RDY timeout (sts=0x%x rdy=0x%x)\n",
++			vsp_read(vsp, VSP_BSM_STS), val);
++	return ret;
++}
++
++int ai35g_vsp_bsm_read_bits(struct ai35g_vsp_dev *vsp, u32 nbits, u32 *out)
++{
++	u32 val;
++	int ret;
++
++	if (nbits == 0) {
++		*out = 0;
++		return 0;
++	}
++	ret = readl_relaxed_poll_timeout(vsp->base + VSP_BSM_RDY, val,
++					 (val & VSP_BSM_RDY_BIT), 1, 50000);
++	if (ret)
++		return ret;
++
++	vsp_write(vsp, VSP_BSM_CMD, nbits << 24);
++	*out = vsp_read(vsp, VSP_BSM_BITS);
++	vsp_write(vsp, VSP_BSM_CMD, (nbits << 24) | 1);
++	return 0;
++}
++
++int ai35g_vsp_bsm_skip_bits(struct ai35g_vsp_dev *vsp, u32 nbits)
++{
++	u32 dummy;
++	int ret;
++
++	while (nbits > 0) {
++		u32 chunk = nbits > 24 ? 24 : nbits;
++
++		ret = ai35g_vsp_bsm_read_bits(vsp, chunk, &dummy);
++		if (ret)
++			return ret;
++		nbits -= chunk;
++	}
++	return 0;
++}
++
++int ai35g_vsp_kick_and_wait(struct ai35g_vsp_dev *vsp, bool first_slice,
++			    u32 *out_int_raw, u32 *out_mb)
++{
++	u32 raw;
++	long rem;
++
++	reinit_completion(&vsp->frame_done);
++	vsp_write(vsp, VSP_INT_CLR, 0xfff);
++	vsp_write(vsp, VSP_ARM_INT_CLR, VSP_ARM_INT_VSP);
++	vsp_write(vsp, VSP_ARM_INT_MASK, VSP_ARM_INT_VSP);
++	vsp_write(vsp, VSP_INT_MASK, 0x3c35);
++	wmb();
++
++	vsp_write(vsp, VSP_START, 1);
++	vsp_write(vsp, VSP_SLICE_CTRL, first_slice ? 0x0b : 0x0a);
++
++	rem = wait_for_completion_timeout(&vsp->frame_done,
++					  msecs_to_jiffies(200));
++	if (!rem) {
++		raw = vsp_read(vsp, VSP_INT_RAW);
++		vsp->last_int_raw = raw;
++		vsp->last_arm_raw = vsp_read(vsp, VSP_ARM_INT_RAW);
++		vsp_clr_irqs(vsp);
++		vsp_write(vsp, VSP_START, 0);
++		return -ETIMEDOUT;
++	}
++
++	raw = vsp->last_int_raw;
++	/* Only poll PPA_DONE if IRQ snapshot did not already capture it */
++	if (!(raw & VSP_INT_PPA_DONE)) {
++		u32 p;
++
++		readl_relaxed_poll_timeout(vsp->base + VSP_INT_RAW, p,
++					   (p & VSP_INT_PPA_DONE), 5, 10000);
++		raw |= p;
++	}
++
++	if (out_int_raw)
++		*out_int_raw = raw;
++	if (out_mb)
++		*out_mb = vsp_read(vsp, VSP_LAST_MB);
++	vsp->last_mb = vsp_read(vsp, VSP_LAST_MB);
++
++	vsp_write(vsp, VSP_INT_CLR, 0x1ff);
++	vsp_write(vsp, VSP_START, 0);
++	rmb();
++
++	if (raw & VSP_INT_ERR_MASK)
++		return -EIO;
++	return 0;
++}
++
++int ai35g_vsp_selftest(struct ai35g_vsp_dev *vsp)
++{
++	const u32 width = 128, height = 128;
++	const u32 mb_w = width / 16, mb_h = height / 16, num_mbs = mb_w * mb_h;
++	const u32 y_size = width * height, uv_size = width * height / 2;
++	const u32 colmv_size = num_mbs * 80 + 1024;
++	const u32 bs_alloc = 4096;
++	const u32 nal_len = sizeof(ai35g_test_idr_nal) - 4;
++	void *bs_va = NULL, *y_va = NULL, *uv_va = NULL, *colmv_va = NULL;
++	dma_addr_t bs_pa = 0, y_pa = 0, uv_pa = 0, colmv_pa = 0;
++	u32 b0 = 0, b1 = 0, off, raw = 0, mb = 0;
++	ktime_t t0;
++	int i, ret;
++
++	mutex_lock(&vsp->hw_lock);
++	ret = pm_runtime_resume_and_get(vsp->dev);
++	if (ret < 0)
++		goto out_unlock;
++
++	bs_va = dma_alloc_coherent(vsp->dev, bs_alloc, &bs_pa, GFP_KERNEL);
++	y_va = dma_alloc_coherent(vsp->dev, y_size, &y_pa, GFP_KERNEL);
++	uv_va = dma_alloc_coherent(vsp->dev, uv_size, &uv_pa, GFP_KERNEL);
++	colmv_va = dma_alloc_coherent(vsp->dev, colmv_size, &colmv_pa, GFP_KERNEL);
++	if (!bs_va || !y_va || !uv_va || !colmv_va || !vsp->huff_va) {
++		ret = -ENOMEM;
++		goto out_free;
++	}
++
++	memset(bs_va, 0, bs_alloc);
++	memset(y_va, 0xaa, y_size);
++	memset(uv_va, 0x55, uv_size);
++	memset(colmv_va, 0, colmv_size);
++	memcpy(bs_va, ai35g_test_idr_nal, sizeof(ai35g_test_idr_nal));
++	((u8 *)bs_va)[sizeof(ai35g_test_idr_nal) + 0] = 0xf4;
++	((u8 *)bs_va)[sizeof(ai35g_test_idr_nal) + 1] = 0xf3;
++	((u8 *)bs_va)[sizeof(ai35g_test_idr_nal) + 2] = 0xf2;
++	((u8 *)bs_va)[sizeof(ai35g_test_idr_nal) + 3] = 0xf1;
++	wmb();
++
++	ret = ai35g_vsp_reset(vsp);
++	if (ret)
++		goto out_free;
++
++	vsp_write(vsp, VSP_CFG0, 0x00030828);
++	vsp_write(vsp, VSP_CFG1, 0x00050000);
++	vsp_write(vsp, VSP_GLB_CFG2, 0x00000004);
++	for (off = VSP_SCALING_MAT_BASE; off < VSP_SCALING_MAT_END; off += 4)
++		vsp_write(vsp, off, 0);
++
++	t0 = ktime_get();
++	ret = ai35g_vsp_bsm_load_decode(vsp, bs_pa, sizeof(ai35g_test_idr_nal), 4);
++	if (ret)
++		goto out_free;
++
++	ret = ai35g_vsp_bsm_read_bits(vsp, 8, &b0);
++	if (!ret)
++		ret = ai35g_vsp_bsm_read_bits(vsp, 24, &b1);
++	if (ret)
++		goto out_free;
++	vsp->last_bsm_hdr = ((b0 & 0xff) << 24) | (b1 & 0xffffff);
++
++	vsp_write(vsp, VSP_REC_Y, (u32)(y_pa >> 3));
++	vsp_write(vsp, VSP_REC_UV, (u32)(uv_pa >> 3));
++	vsp_write(vsp, VSP_REC_COLMV, (u32)(colmv_pa >> 3));
++	vsp_write(vsp, VSP_HUFF_TAB_TOKEN, (u32)(vsp->huff_pa >> 3));
++	vsp_write(vsp, VSP_FRAME_CTRL, 0x45);
++
++	for (i = 0; i < 16; i++) {
++		vsp_write(vsp, VSP_L0_Y_BASE + i * 4, (u32)(y_pa >> 3));
++		vsp_write(vsp, VSP_L1_Y_BASE + i * 4, (u32)(y_pa >> 3));
++		vsp_write(vsp, VSP_L0_UV_BASE + i * 4, (u32)(uv_pa >> 3));
++		vsp_write(vsp, VSP_L1_UV_BASE + i * 4, (u32)(uv_pa >> 3));
++		vsp_write(vsp, VSP_L0_COLMV_BASE + i * 4, (u32)(colmv_pa >> 3));
++		vsp_write(vsp, VSP_L1_COLMV_BASE + i * 4, (u32)(colmv_pa >> 3));
++	}
++
++	vsp_write(vsp, VSP_PIC_SIZE_IN_MBS, (mb_h << 8) | mb_w);
++	vsp_write(vsp, VSP_SLICE_INFO0,
++		  BIT(31) | ((23U & 0x7f) << 25) | ((num_mbs & 0x1fff) << 3) | VSP_SLICE_I);
++	vsp_write(vsp, VSP_SLICE_BS_LEN, nal_len & 0xfffff);
++	vsp_write(vsp, VSP_SLICE_INFO1, 0);
++	vsp_write(vsp, VSP_SLICE_INFO2, 1U << 19);
++	vsp_write(vsp, VSP_SLICE_INFO3, ((-2) & 0x1f) | (((-2) & 0x1f) << 5));
++	vsp_write(vsp, VSP_SLICE_POC, 0);
++
++	ret = ai35g_vsp_kick_and_wait(vsp, true, &raw, &mb);
++	vsp->last_elapsed_us = (u32)ktime_to_us(ktime_sub(ktime_get(), t0));
++
++	memcpy(vsp->last_y, y_va, 16);
++	memcpy(vsp->last_uv, uv_va, 16);
++
++	if (!ret && vsp->last_y[0] >= 0x45 && vsp->last_y[0] <= 0x60 &&
++	    vsp->last_uv[0] >= 0x48 && vsp->last_uv[0] <= 0x70 &&
++	    vsp->last_uv[1] >= 0xd8) {
++		strscpy(vsp->last_chroma_fmt, "NV12", sizeof(vsp->last_chroma_fmt));
++	} else {
++		strscpy(vsp->last_chroma_fmt, "MISMATCH", sizeof(vsp->last_chroma_fmt));
++		if (!ret)
++			ret = -EIO;
++	}
++
++	dev_info(vsp->dev,
++		 "selftest: int_raw=0x%x mb=0x%x Y=%*ph UV=%*ph fmt=%s (%u us)\n",
++		 raw, mb, 8, vsp->last_y, 8, vsp->last_uv,
++		 vsp->last_chroma_fmt, vsp->last_elapsed_us);
++
++out_free:
++	if (colmv_va)
++		dma_free_coherent(vsp->dev, colmv_size, colmv_va, colmv_pa);
++	if (uv_va)
++		dma_free_coherent(vsp->dev, uv_size, uv_va, uv_pa);
++	if (y_va)
++		dma_free_coherent(vsp->dev, y_size, y_va, y_pa);
++	if (bs_va)
++		dma_free_coherent(vsp->dev, bs_alloc, bs_va, bs_pa);
++	pm_runtime_mark_last_busy(vsp->dev);
++	pm_runtime_put_autosuspend(vsp->dev);
++out_unlock:
++	vsp->last_selftest_rc = ret;
++	mutex_unlock(&vsp->hw_lock);
++	return ret;
++}
++
++static int vsp_status_show(struct seq_file *s, void *unused)
++{
++	struct ai35g_vsp_dev *vsp = s->private;
++	u32 pmu_sts = 0, mmu_cfg = 0;
++
++	regmap_read(vsp->pmu_apb, REG_PMU_APB_PWR_STATUS3_DBG, &pmu_sts);
++	if (vsp->powered)
++		mmu_cfg = vsp_read(vsp, VSP_MMU_CFG);
++
++	seq_printf(s, "powered: %d\n", vsp->powered);
++	seq_printf(s, "pmu_pwr_status3_dbg: 0x%08x (PD_MM_TOP=%s)\n",
++		   pmu_sts, (pmu_sts & MASK_PD_MM_TOP_STATE) ? "OFF" : "ON");
++	seq_printf(s, "clk_vsp_rate: %lu Hz\n", clk_get_rate(vsp->clk_vsp));
++	seq_printf(s, "mmu_cfg_target: 0x%08x (live=0x%08x)\n",
++		   vsp->mmu_cfg, mmu_cfg);
++	seq_printf(s, "irq: %d count=%u last_arm_raw=0x%08x last_int_raw=0x%08x\n",
++		   vsp->irq, vsp->irq_count, vsp->last_arm_raw, vsp->last_int_raw);
++	seq_printf(s, "decoded: %llu errors: %llu last=%ux%u prof=0x%02x\n",
++		   vsp->frames_decoded, vsp->decode_errors,
++		   vsp->last_w, vsp->last_h, vsp->last_profile);
++	seq_printf(s, "last_mb: 0x%08x elapsed_us=%u rc=%d fmt=%s\n",
++		   vsp->last_mb, vsp->last_elapsed_us,
++		   vsp->last_selftest_rc, vsp->last_chroma_fmt);
++	seq_printf(s, "last_Y:  %*ph\n", 16, vsp->last_y);
++	seq_printf(s, "last_UV: %*ph\n", 16, vsp->last_uv);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(vsp_status);
++
++static int vsp_regs_show(struct seq_file *s, void *unused)
++{
++	struct ai35g_vsp_dev *vsp = s->private;
++	u32 off;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(vsp->dev);
++	if (ret < 0)
++		return ret;
++
++	seq_puts(s, "[TOP 0x0000..0x0020]\n");
++	for (off = 0x0000; off <= 0x0020; off += 4)
++		seq_printf(s, "  0x%04x: 0x%08x\n", off, vsp_read(vsp, off));
++	seq_puts(s, "[GLB 0x1000..0x106c]\n");
++	for (off = 0x1000; off <= 0x106c; off += 4)
++		seq_printf(s, "  0x%04x: 0x%08x\n", off, vsp_read(vsp, off));
++	seq_printf(s, "  0x1100: 0x%08x\n", vsp_read(vsp, VSP_LAST_MB));
++	seq_printf(s, "  0x1140: 0x%08x\n", vsp_read(vsp, VSP_MMU_CFG));
++	seq_puts(s, "[BSM 0x8000..0x8038]\n");
++	for (off = 0x8000; off <= 0x8038; off += 4)
++		seq_printf(s, "  0x%04x: 0x%08x\n", off, vsp_read(vsp, off));
++
++	pm_runtime_mark_last_busy(vsp->dev);
++	pm_runtime_put_autosuspend(vsp->dev);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(vsp_regs);
++
++static ssize_t vsp_selftest_read(struct file *f, char __user *buf,
++				 size_t len, loff_t *ppos)
++{
++	struct ai35g_vsp_dev *vsp = f->private_data;
++	char out[256];
++	int n;
++
++	if (*ppos > 0)
++		return 0;
++	n = scnprintf(out, sizeof(out),
++		      "rc=%d fmt=%s int_raw=0x%08x mb=0x%08x us=%u Y=%*ph UV=%*ph\n",
++		      vsp->last_selftest_rc, vsp->last_chroma_fmt,
++		      vsp->last_int_raw, vsp->last_mb,
++		      vsp->last_elapsed_us, 8, vsp->last_y, 8, vsp->last_uv);
++	return simple_read_from_buffer(buf, len, ppos, out, n);
++}
++
++static ssize_t vsp_selftest_write(struct file *f, const char __user *buf,
++				  size_t len, loff_t *ppos)
++{
++	struct ai35g_vsp_dev *vsp = f->private_data;
++	int ret = ai35g_vsp_selftest(vsp);
++
++	return ret ? ret : len;
++}
++
++static const struct file_operations vsp_selftest_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.read = vsp_selftest_read,
++	.write = vsp_selftest_write,
++	.llseek = default_llseek,
++};
++
++void ai35g_vsp_debugfs_init(struct ai35g_vsp_dev *vsp)
++{
++	vsp->dbg_dir = debugfs_create_dir("ai35g_vsp", NULL);
++	if (IS_ERR_OR_NULL(vsp->dbg_dir))
++		return;
++	debugfs_create_file("status", 0444, vsp->dbg_dir, vsp, &vsp_status_fops);
++	debugfs_create_file("regs", 0444, vsp->dbg_dir, vsp, &vsp_regs_fops);
++	debugfs_create_file("selftest", 0644, vsp->dbg_dir, vsp, &vsp_selftest_fops);
++	debugfs_create_x32("mmu_cfg", 0644, vsp->dbg_dir, &vsp->mmu_cfg);
++	debugfs_create_x32("bs_mode", 0644, vsp->dbg_dir, &vsp->bs_mode);
++}
++
++void ai35g_vsp_debugfs_remove(struct ai35g_vsp_dev *vsp)
++{
++	debugfs_remove_recursive(vsp->dbg_dir);
++}
+-- 
+2.43.0
+
