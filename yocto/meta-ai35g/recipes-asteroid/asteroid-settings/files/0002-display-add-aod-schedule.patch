@@ -1,0 +1,127 @@
+Upstream-Status: Pending
+
+--- a/src/qml/DisplayPage.qml
++++ b/src/qml/DisplayPage.qml
+@@ -58,6 +58,34 @@
+     }
+ 
+     ConfigurationValue {
++        id: aodScheduleEnabled
++        key: "/org/asteroidos/settings/aod-schedule-enabled"
++        defaultValue: false
++    }
++
++    ConfigurationValue {
++        id: aodScheduleStart
++        key: "/org/asteroidos/settings/aod-schedule-start"
++        defaultValue: "20:00"
++    }
++
++    ConfigurationValue {
++        id: aodScheduleEnd
++        key: "/org/asteroidos/settings/aod-schedule-end"
++        defaultValue: "05:00"
++    }
++
++    function parseScheduleHour(val, fallback) {
++        var s = String(val || "").split(":")[0]
++        var h = parseInt(s, 10)
++        return (isNaN(h) || h < 0 || h > 23) ? fallback : h
++    }
++
++    function formatScheduleHour(h) {
++        return (h < 10 ? "0" : "") + h + ":00"
++    }
++
++    ConfigurationValue {
+         id: nightstandEnabled
+         key: "/desktop/asteroid/nightstand/enabled"
+         defaultValue: true
+@@ -160,6 +188,87 @@
+             }
+ 
+             RowSeparator {
++                visible: alwaysOnDisplay.value
++            }
++
++            LabeledSwitch {
++                height: rowHeight
++                width: parent.width
++                visible: alwaysOnDisplay.value
++                text: qsTr("AOD Schedule")
++                checked: aodScheduleEnabled.value
++                onCheckedChanged: {
++                    if (aodScheduleEnabled.value === checked)
++                        return
++                    aodScheduleEnabled.value = checked
++                }
++            }
++
++            RowSeparator {
++                visible: alwaysOnDisplay.value && aodScheduleEnabled.value
++            }
++
++            Label {
++                width: parent.width
++                height: Dims.l(12)
++                visible: alwaysOnDisplay.value && aodScheduleEnabled.value
++                text: qsTr("AOD Start")
++                font.pixelSize: Dims.l(6)
++                verticalAlignment: Text.AlignBottom
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++
++            IntSelector {
++                width: parent.width
++                height: rowHeight
++                visible: alwaysOnDisplay.value && aodScheduleEnabled.value
++                min: 0
++                max: 23
++                stepSize: 1
++                unitMarker: ":00"
++                debounce: true
++                value: parseScheduleHour(aodScheduleStart.value, 20)
++                onValueChanged: {
++                    var formatted = formatScheduleHour(value)
++                    if (aodScheduleStart.value !== formatted)
++                        aodScheduleStart.value = formatted
++                }
++            }
++
++            RowSeparator {
++                visible: alwaysOnDisplay.value && aodScheduleEnabled.value
++            }
++
++            Label {
++                width: parent.width
++                height: Dims.l(12)
++                visible: alwaysOnDisplay.value && aodScheduleEnabled.value
++                text: qsTr("AOD End")
++                font.pixelSize: Dims.l(6)
++                verticalAlignment: Text.AlignBottom
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++
++            IntSelector {
++                width: parent.width
++                height: rowHeight
++                visible: alwaysOnDisplay.value && aodScheduleEnabled.value
++                min: 0
++                max: 23
++                stepSize: 1
++                unitMarker: ":00"
++                debounce: true
++                value: parseScheduleHour(aodScheduleEnd.value, 5)
++                onValueChanged: {
++                    var formatted = formatScheduleHour(value)
++                    if (aodScheduleEnd.value !== formatted)
++                        aodScheduleEnd.value = formatted
++                }
++            }
++
++            RowSeparator {
+                 visible: alwaysOnDisplay.value
+             }
+ 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Microwear ULTRA Ai 3 5G Rotary Crown & Buttons Bridge (Rust)
+After=systemd-udevd.service
+Before=asteroid-launcher.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ai35g-crownd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

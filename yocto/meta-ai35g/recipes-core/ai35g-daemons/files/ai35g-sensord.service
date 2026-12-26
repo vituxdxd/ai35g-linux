@@ -1,0 +1,12 @@
+[Unit]
+Description=AI35G Rust Sensor Helper (OCH1970 3D Hall / SC7A22 Steps)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ai35g-sensord och-daemon --interval-ms 250
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

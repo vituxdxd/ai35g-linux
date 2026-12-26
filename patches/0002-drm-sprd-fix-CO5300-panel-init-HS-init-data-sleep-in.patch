@@ -1,7 +1,7 @@
 From e30a41a272c38d18ce2ce8c05b5b43183a22d7c2 Mon Sep 17 00:00:00 2001
 From: vituxdxd <vituxdxd@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 02:41:57 +0000
-Subject: [PATCH 02/10] drm/sprd: fix CO5300 panel init: HS init-data,
+Subject: [PATCH 02/23] drm/sprd: fix CO5300 panel init: HS init-data,
  sleep-in, start order
 
 The CO5300 panel was left showing a uniform white/noisy screen when

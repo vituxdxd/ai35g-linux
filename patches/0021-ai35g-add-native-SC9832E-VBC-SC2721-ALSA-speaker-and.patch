@@ -1,0 +1,1636 @@
+From 17f35a9e1b9065278bcd7d045d2dc89c0b75d094 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:07:21 +0000
+Subject: [PATCH 21/23] ai35g: add native SC9832E VBC + SC2721 ALSA speaker and
+ mic audio driver (v107)
+
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts |   15 +
+ drivers/mfd/sprd-sc27xx-spi.c              |    1 +
+ sound/drivers/Kconfig                      |    8 +
+ sound/drivers/Makefile                     |    2 +
+ sound/drivers/ai35g-audio.c                | 1543 ++++++++++++++++++++
+ 5 files changed, 1569 insertions(+)
+ create mode 100644 sound/drivers/ai35g-audio.c
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index 5011314e9..fafbdc98a 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -233,6 +233,16 @@ fgu@a00 {
+ 		reg = <0xa00>;
+ 	};
+ 
++	audio-codec@700 {
++		compatible = "sprd,sc2721-audio-codec";
++		reg = <0x700>;
++		sprd,syscon-aon-apb = <&aon_apb_regs>;
++		sprd,syscon-pmu-apb = <&pmu_apb_regs>;
++		sprd,syscon-anlg-phy-g6 = <&anlg_phy_g6_regs>;
++		dmas = <&ap_dma 29>, <&ap_dma 31>;
++		dma-names = "da0", "ad0";
++	};
++
+ 	regulators {
+ 		vddcon: LDO_VDDCON {
+ 			regulator-name = "vddcon";
+@@ -452,3 +462,8 @@ gpu_crit: gpu-crit {
+ &cpu0 {
+ 	#cooling-cells = <2>;
+ };
++
++&ap_dma {
++	dma-channels = <28>;
++	status = "okay";
++};
+diff --git a/drivers/mfd/sprd-sc27xx-spi.c b/drivers/mfd/sprd-sc27xx-spi.c
+index b894b4ca4..b9c6b2c8a 100644
+--- a/drivers/mfd/sprd-sc27xx-spi.c
++++ b/drivers/mfd/sprd-sc27xx-spi.c
+@@ -67,6 +67,7 @@ static const struct mfd_cell sc2721_devices[] = {
+ 	MFD_CELL_OF("sc2721-rtc", NULL, NULL, 0, 0, "sprd,sc2721-rtc"),
+ 	MFD_CELL_OF("sc2721-vibrator", NULL, NULL, 0, 0, "sprd,sc2721-vibrator"),
+ 	MFD_CELL_OF("sc2721-fgu", NULL, NULL, 0, 0, "sprd,sc2721-fgu"),
++	MFD_CELL_OF("sc2721-audio", NULL, NULL, 0, 0, "sprd,sc2721-audio-codec"),
+ };
+ 
+ static const struct mfd_cell sc2730_devices[] = {
+diff --git a/sound/drivers/Kconfig b/sound/drivers/Kconfig
+index 6debd8e95..d3b7e1f10 100644
+--- a/sound/drivers/Kconfig
++++ b/sound/drivers/Kconfig
+@@ -263,4 +263,12 @@ config SND_AC97_POWER_SAVE_DEFAULT
+ 
+ 	  See SND_AC97_POWER_SAVE for more details.
+ 
++config SND_AI35G_AUDIO
++	tristate "UNISOC SC9832E/SC2721 native ALSA audio (Ai35G)"
++	depends on ARCH_SPRD && SPRD_DMA && MFD_SC27XX_PMIC
++	select SND_PCM
++	help
++	  Native ALSA PCM and mixer driver for UNISOC SC9832E VBC r1p0v3
++	  and SC2721 integrated codec (speaker + main microphone).
++
+ endif	# SND_DRIVERS
+diff --git a/sound/drivers/Makefile b/sound/drivers/Makefile
+index a08bdd70e..2cd598b36 100644
+--- a/sound/drivers/Makefile
++++ b/sound/drivers/Makefile
+@@ -26,3 +26,5 @@ obj-$(CONFIG_SND_MTS64) += snd-mts64.o
+ obj-$(CONFIG_SND_PORTMAN2X4) += snd-portman2x4.o
+ 
+ obj-$(CONFIG_SND) += opl3/ opl4/ mpu401/ vx/ pcsp/
++
++obj-$(CONFIG_SND_AI35G_AUDIO) += ai35g-audio.o
+diff --git a/sound/drivers/ai35g-audio.c b/sound/drivers/ai35g-audio.c
+new file mode 100644
+index 000000000..e44a77b3f
+--- /dev/null
++++ b/sound/drivers/ai35g-audio.c
+@@ -0,0 +1,1543 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Native ALSA PCM + Mixer driver for UNISOC SC9832E (SL8541E) VBC r1p0v3 +
++ * SC2721 integrated digital/analog audio codec on Microwear Ai35G smartwatch.
++ *
++ * Audio path (100% AP-direct, zero DSP/modem dependency):
++ *   Playback: AP DMA ch(da0, req 29) -> VBC DA0 (0x40021000) ->
++ *             Digital Codec (0x40000000) -> SC2721 Analog Codec (PMIC 0x700) ->
++ *             DACS (2L mono mix) -> Internal Class-D Speaker PA (SPKL)
++ *   Capture:  Main MIC (MICBIAS 2.8V) -> ADCL PGA -> ADCL ADC ->
++ *             Digital Codec (0x40000000, ADC LRCLK inverted) ->
++ *             VBC AD0 (0x40021010) -> AP DMA ch(ad0, req 31)
++ */
++
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/dmaengine.h>
++#include <linux/dma/sprd-dma.h>
++#include <linux/io.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/scatterlist.h>
++#include <linux/spinlock.h>
++
++#include <sound/control.h>
++#include <sound/core.h>
++#include <sound/initval.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/tlv.h>
++
++/* Fixed SC9832E physical addresses */
++#define AI35G_AUD_DP_PHYS		0x40000000
++#define AI35G_AUD_DP_SIZE		0x100
++#define AI35G_VBC_PHYS			0x40020000
++#define AI35G_VBC_SIZE			0x2000
++#define AI35G_CLK_STABLE_PHYS		0x402d0060
++
++/* AON APB syscon (0x402e0000) */
++#define AON_APB_EB0			0x0000
++#define BIT_AON_APB_VBC_EB		BIT(19)
++#define BIT_AON_APB_AUD_EB		BIT(18)
++#define BIT_AON_APB_AUDIF_EB		BIT(17)
++
++#define AON_APB_RST0			0x0008
++#define BIT_AON_APB_VBC_SOFT_RST	BIT(20)
++#define BIT_AON_APB_AUD_SOFT_RST	BIT(19)
++#define BIT_AON_APB_AUDIF_SOFT_RST	BIT(18)
++
++#define AON_APB_VBC_CTRL		0x0020
++#define AON_APB_VBC_CTRL_AP_MASK	(BIT(20) | (3U << 18) | (3U << 16) | \
++					 (3U << 12) | (3U << 10) | (3U << 6) | \
++					 (3U << 4) | (3U << 2) | BIT(1))
++
++/* PMU APB syscon (0x402b0000) */
++#define PMU_APB_XTLBUF1_REL_CFG		0x0090
++#define BIT_PMU_XTLBUF1_WTLCP_SEL	BIT(1)
++#define BIT_PMU_XTLBUF1_AP_SEL		BIT(0)
++#define PMU_APB_SLEEP_XTLON_CTRL	0x0168
++#define BIT_PMU_AP_SLEEP_XTL_ON		BIT(0)
++#define PMU_APB_LIGHT_SLEEP_EN		0x0230
++#define BIT_PMU_DMA_CHNALL_LSLP_ENA	BIT(16)
++
++/* ANLG PHY G6 syscon (0x40410000) */
++#define ANLG_PHY_G6_BB_SINE_CTRL	0x0008
++#define BIT_ANLG_G6_SINDRV_ENA		BIT(10)
++
++/* VBC r1p0v3 register offsets (from 0x40020000) */
++#define VBC_MODULE_CLR			0x0000
++#define BIT_VBC_DAC_DGMIXER_CLR		BIT(8)
++#define BIT_VBC_ADC0_FIFO_CLR		BIT(4)
++#define BIT_VBC_DAC0_FIFO_CLR		BIT(0)
++
++#define VBC_DAC_DGMIXER_DG0		0x0004
++#define VBC_ENABLE_CTRL			0x0018
++#define BIT_VBC_ADC0_DMA_EN		BIT(12)
++#define BIT_VBC_DAC0_DMA_EN		BIT(8)
++#define BIT_VBC_ADC0_FIFO_EN		BIT(4)
++#define BIT_VBC_DAC0_FIFO_EN		BIT(0)
++
++#define VBC_DAT_FORMAT_CTRL		0x0038
++#define VBC_IIS_CTL1			0x003C
++#define BIT_VBC_IIS_DAC_LR_MD		BIT(14)
++#define BIT_VBC_IIS_ADC01_LR_MD		BIT(13)
++
++#define VBC_DAC_DG_CTRL			0x0044
++#define VBC_DAC_DGMIXER_STP_SHIFT	18
++#define BIT_VBC_DAC0_DGMIXER_EN		BIT(16)
++
++#define VBC_DAC0_FIFO_STS		0x00BC
++#define BIT_VBC_DAC0_FIFO_EMPTY		BIT(18)
++#define VBC_CHN_EN			0x00C8
++#define BIT_VBC_ADC0_DP_EN		BIT(4)
++#define BIT_VBC_DAC0_DP_EN		BIT(0)
++
++#define VBC_ADC0_FIFO_STS		0x00D4
++#define VBC_DAC01_FIFO_LVL		0x00E4
++#define VBC_ADC01_FIFO_LVL		0x00EC
++
++#define VBC_DAC0_FIFO_OFF		0x1000
++#define VBC_DAC1_FIFO_OFF		0x1004
++#define VBC_ADC0_FIFO_OFF		0x1010
++
++#define VBC_DA0_FULL_WM			80
++#define VBC_DA0_EMPTY_WM		240
++#define VBC_AD0_FULL_WM			240
++#define VBC_AD0_EMPTY_WM		240
++
++/* Digital Codec register offsets (from 0x40000000) */
++#define AUD_TOP_CTL			0x0000
++#define BIT_AUD_DAC_EN_L		BIT(0)
++#define BIT_AUD_ADC_EN_L		BIT(1)
++#define AUD_I2S_CTL			0x0008
++#define BIT_AUD_ADC_LR_SEL		BIT(2)
++#define BIT_AUD_DAC_LR_SEL		BIT(1)
++#define AUD_DAC_CTL			0x000C
++#define BIT_AUD_DAC_MUTE_EN		BIT(15)
++#define AUD_DAC_FS_MASK			0x000F
++#define AUD_SDM_CTL0			0x0010
++#define AUD_ADC_CTL			0x0018
++#define AUD_ADC_SRC_N_MASK		0x000F
++#define AUD_DAC_SDM_L			0x0038
++#define AUD_DAC_SDM_H			0x003C
++
++/* SC2721 PMIC Global registers (parent regmap) */
++#define PMIC_GLB_BASE			0x0C00
++#define PMIC_GLB_MODULE_EN0		(PMIC_GLB_BASE + 0x0008)
++#define BIT_PMIC_AUD_EN			BIT(4)
++#define PMIC_GLB_ARM_CLK_EN0		(PMIC_GLB_BASE + 0x000C)
++#define BIT_PMIC_CLK_AUD_6P5M_EN	BIT(1)
++#define BIT_PMIC_CLK_AUD_IF_EN		BIT(0)
++#define PMIC_GLB_SOFT_RST0		(PMIC_GLB_BASE + 0x0014)
++#define BIT_PMIC_AUDRX_RST		BIT(13)
++#define BIT_PMIC_AUDTX_RST		BIT(12)
++#define BIT_PMIC_AUD_IF_RST		BIT(8)
++#define PMIC_GLB_XTL_WAIT_CTRL0		(PMIC_GLB_BASE + 0x029C)
++#define BIT_PMIC_XTL_EN			BIT(8)
++#define PMIC_GLB_AUDIO_CTRL0		(PMIC_GLB_BASE + 0x02BC)
++#define BIT_PMIC_CLK_AUD_TX_INV_EN	BIT(1)
++
++/* SC2721 Analog Codec registers (offsets from ana_base = 0x0700) */
++#define ANA_PMU0			0x0000
++#define BIT_VB_EN			BIT(15)
++#define BIT_VB_HDMIC_SP_PD		BIT(13)
++#define BIT_BG_EN			BIT(12)
++#define BIT_BIAS_EN			BIT(11)
++#define BIT_MICBIAS_EN			BIT(10)
++#define BIT_VBG_SEL			BIT(6)
++#define VBG_TEMP_TUNE_SHIFT		3
++#define VBG_TEMP_TUNE_MASK		(0x3U << 3)
++#define VBG_TEMP_TC_REDUCE		(0x1U << 3)
++#define BIT_MICBIAS_PLGB		BIT(2)
++#define BIT_HMICBIAS_VREF_SEL		BIT(1)
++
++#define ANA_PMU1			0x0004
++#define VB_V_SHIFT			6
++#define VB_V_MASK			(0x1FU << 6)
++#define VB_V_3300MV			(16U << 6)
++#define MICBIAS_V_MASK			0x7U
++#define MICBIAS_V_2800MV		5U
++
++#define ANA_PMU2			0x0008
++#define ADPGA_IBIAS_SHIFT		5
++#define ADPGA_IBIAS_MASK		(0xFU << 5)
++#define ADPGA_IBIAS_LP			(5U << 5)
++#define DA_IG_SHIFT			3
++#define DA_IG_MASK			(0x3U << 3)
++
++#define ANA_PMU3			0x000C
++#define BIT_PA_OVP_PD			BIT(11)
++#define BIT_PA_OVP_THD			BIT(10)
++#define PA_OVP_V_MASK			(0x7U << 7)
++#define BIT_PA_OCP_PD			BIT(6)
++#define BIT_DRV_OCP_PD			BIT(4)
++#define DRV_OCP_MODE_MASK		(0x3U << 2)
++#define DRV_OCP_MODE_156MA		(0x2U << 2)
++
++#define ANA_PMU4			0x0010
++#define PA_EMI_L_SHIFT			8
++#define PA_EMI_L_MASK			(0x7U << 8)
++
++#define ANA_PMU5			0x0014
++#define BIT_PA_D_EN			BIT(14)
++#define PA_DTRI_FC_SHIFT		9
++#define PA_DTRI_FC_MASK			(0x7U << 9)
++
++#define ANA_CLK0			0x0018
++#define BIT_DIG_CLK_6P5M_EN		BIT(14)
++#define BIT_ANA_CLK_EN			BIT(12)
++#define BIT_AD_CLK_EN			BIT(11)
++#define BIT_AD_CLK_RST			BIT(10)
++#define BIT_DA_CLK_EN			BIT(9)
++#define BIT_DRV_CLK_EN			BIT(8)
++#define AD_CLK_F_MASK			(0x3U << 2)
++#define AD_CLK_F_HALF			(0x2U << 2)
++
++#define ANA_CDC0			0x001C
++#define BIT_ADPGA_IBIAS_EN		BIT(15)
++#define BIT_ADPGA_IBUF_EN		BIT(14)
++#define BIT_ADPGAL_EN			BIT(13)
++#define ADPGAL_BYP_MASK			(0x3U << 10)
++#define BIT_ADL_EN			BIT(7)
++#define BIT_ADL_RST			BIT(6)
++
++#define ANA_CDC1			0x0020
++#define ADPGAL_G_SHIFT			9
++#define ADPGAL_G_MASK			(0x7U << 9)
++#define DAS_OS_D_MASK			0x7U
++#define DAS_OS_D_2			0x2U
++
++#define ANA_CDC2			0x0024
++#define BIT_DAS_EN			BIT(13)
++#define BIT_PA_EN			BIT(0)
++
++#define ANA_CDC3			0x0028
++#define BIT_DAS_OS_EN			BIT(11)
++#define BIT_SDAPA			BIT(6)
++#define BIT_SMIC1PGAL			BIT(3)
++
++#define ANA_CDC4			0x002C
++#define PA_G_SHIFT			12
++#define PA_G_MASK			(0xFU << 12)
++#define PA_D_G_SHIFT			14
++#define PA_AB_G_0DB			(0x1U << 12)
++
++#define ANA_DCL0			0x003C
++#define BIT_DCL_EN			BIT(6)
++#define BIT_DCL_RST			BIT(5)
++#define BIT_DRV_SOFT_EN			BIT(1)
++
++#define ANA_STS7			0x0078
++
++#define AUD_CFGA_CLR			0x0100
++#define AUD_CFGA_PRT_CFG_0		0x0120
++#define BIT_AUD_PRT_EN			BIT(3)
++#define AUD_CFGA_LP_MODULE_CTRL		0x0130
++#define BIT_AUDIFA_ADCL_EN		BIT(3)
++#define BIT_AUDIFA_DACL_EN		BIT(2)
++#define AUD_CFGA_ANA_ET2		0x0134
++#define AUD_DAS_MIX_SEL_MASK		0x3U
++#define AUD_DAS_MIX_SEL_2L		0x1U
++#define AUD_CFGA_CLK_EN			0x0138
++#define BIT_CLK_AUD_6P5M_EN		BIT(4)
++#define BIT_CLK_AUD_1K_EN		BIT(1)
++#define BIT_CLK_AUD_32K_EN		BIT(0)
++#define AUD_CFGA_SOFT_RST		0x013C
++#define AUD_CFGA_RST_BITS		(BIT(5) | BIT(4) | BIT(1) | BIT(0))
++
++/* DMA linklist geometry (matches drivers/dma/sprd-dma.c) */
++#define AI35G_DMA_LL_ENTRY_SIZE		64
++#define AI35G_MAX_PERIODS		64
++#define AI35G_DMA_LL_BYTES		(AI35G_MAX_PERIODS * AI35G_DMA_LL_ENTRY_SIZE)
++#define AI35G_PCM_BUF_MAX		(64 * 1024)
++#define AI35G_PCM_PERIOD_STEP		480
++
++/* 65-entry dB table: 0=mute, 1..64 = -47.25 dB .. 0.00 dB in 0.75 dB steps (0..4096) */
++static const u16 ai35g_dg_table[65] = {
++	   0,   18,   19,   21,   23,   25,   27,   30,
++	  33,   36,   39,   42,   46,   50,   55,   60,
++	  65,   71,   78,   85,   92,  101,  110,  120,
++	 130,  142,  155,  169,  184,  201,  219,  239,
++	 260,  284,  309,  337,  367,  401,  437,  476,
++	 519,  566,  617,  672,  733,  799,  871,  950,
++	1035, 1129, 1230, 1341, 1462, 1594, 1738, 1894,
++	2065, 2251, 2454, 2675, 2917, 3180, 3466, 3779,
++	4096,
++};
++
++struct ai35g_stream {
++	struct dma_chan *chan;
++	struct dma_async_tx_descriptor *desc;
++	dma_cookie_t cookie;
++	void *ll_virt;
++	dma_addr_t ll_phys;
++	struct snd_pcm_substream *substream;
++	bool path_on;
++	bool running;
++	u64 irq_count;
++};
++
++struct ai35g_audio {
++	struct device *dev;
++	struct snd_card *card;
++	struct snd_pcm *pcm;
++
++	struct regmap *pmic;
++	struct regmap *aon_apb;
++	struct regmap *pmu_apb;
++	struct regmap *anlg_g6;
++	u32 ana_base;
++
++	void __iomem *vbc_base;
++	void __iomem *aud_base;
++	void __iomem *clk_sts_base;
++
++	struct mutex lock;
++	spinlock_t io_lock;
++
++	int power_refcnt;
++	bool pmic_reset_done;
++	bool sindrv_was_on;
++
++	struct ai35g_stream pb;
++	struct ai35g_stream cap;
++
++	/* Mixer state */
++	int master_vol;		/* 0..64 (VBC DGMIXER, 0.75 dB/step, default 56 = -6 dB) */
++	int spk_switch;		/* 0..1, default 1 */
++	int spk_amp_gain;	/* 0..2 (PA_D_G, default 2) */
++	int dac_gain;		/* 0..3 (DA_IG, default 2) */
++	int cap_vol;		/* 0..7 (ADPGAL_G, default 5 = +15 dB) */
++	int cap_switch;		/* 0..1, default 1 */
++};
++
++static inline void vbc_update(struct ai35g_audio *a, u32 off, u32 mask, u32 val)
++{
++	u32 tmp = readl_relaxed(a->vbc_base + off);
++
++	tmp = (tmp & ~mask) | (val & mask);
++	writel_relaxed(tmp, a->vbc_base + off);
++}
++
++static inline void aud_update(struct ai35g_audio *a, u32 off, u32 mask, u32 val)
++{
++	u32 tmp = readl_relaxed(a->aud_base + off);
++
++	tmp = (tmp & ~mask) | (val & mask);
++	writel_relaxed(tmp, a->aud_base + off);
++}
++
++static inline int ana_update(struct ai35g_audio *a, u32 off, u32 mask, u32 val)
++{
++	return regmap_update_bits(a->pmic, a->ana_base + off, mask, val);
++}
++
++static inline u32 ana_read(struct ai35g_audio *a, u32 off)
++{
++	unsigned int val = 0;
++
++	regmap_read(a->pmic, a->ana_base + off, &val);
++	return val;
++}
++
++static int ai35g_xtlbuf1_enable(struct ai35g_audio *a)
++{
++	int tries;
++	u32 val;
++
++	regmap_update_bits(a->pmu_apb, PMU_APB_XTLBUF1_REL_CFG,
++			   BIT_PMU_XTLBUF1_WTLCP_SEL | BIT_PMU_XTLBUF1_AP_SEL,
++			   BIT_PMU_XTLBUF1_WTLCP_SEL | BIT_PMU_XTLBUF1_AP_SEL);
++
++	for (tries = 0; tries < 20; tries++) {
++		udelay(200);
++		val = readl_relaxed(a->clk_sts_base);
++		if (val & (BIT(11) | BIT(10)))
++			return 0;
++	}
++
++	dev_dbg(a->dev, "XTLBUF1 clk_sts=0x%08x\n", val);
++	return 0;
++}
++
++static void ai35g_xtlbuf1_disable(struct ai35g_audio *a)
++{
++	regmap_update_bits(a->pmu_apb, PMU_APB_XTLBUF1_REL_CFG,
++			   BIT_PMU_XTLBUF1_WTLCP_SEL | BIT_PMU_XTLBUF1_AP_SEL,
++			   0);
++}
++
++/* Must be called with a->lock held */
++static int ai35g_power_get(struct ai35g_audio *a)
++{
++	unsigned int val = 0;
++
++	if (a->power_refcnt++ > 0)
++		return 0;
++
++	/* 1. Keep AP XTL on and prevent DMA light-sleep stall during active audio */
++	regmap_update_bits(a->pmu_apb, PMU_APB_SLEEP_XTLON_CTRL,
++			   BIT_PMU_AP_SLEEP_XTL_ON, BIT_PMU_AP_SLEEP_XTL_ON);
++	regmap_update_bits(a->pmu_apb, PMU_APB_LIGHT_SLEEP_EN,
++			   BIT_PMU_DMA_CHNALL_LSLP_ENA, 0);
++
++	/* 2. Enable XTLBUF1 clock for VBC / AUD */
++	ai35g_xtlbuf1_enable(a);
++
++	/* 3. Enable internal 26MHz sine clock to digital codec */
++	regmap_read(a->anlg_g6, ANLG_PHY_G6_BB_SINE_CTRL, &val);
++	a->sindrv_was_on = !!(val & BIT_ANLG_G6_SINDRV_ENA);
++	regmap_update_bits(a->anlg_g6, ANLG_PHY_G6_BB_SINE_CTRL,
++			   BIT_ANLG_G6_SINDRV_ENA, BIT_ANLG_G6_SINDRV_ENA);
++
++	/* 4. Enable SoC VBC + AUD + AUDIF clocks and route all VBC DMA/INT to AP */
++	regmap_update_bits(a->aon_apb, AON_APB_EB0,
++			   BIT_AON_APB_VBC_EB | BIT_AON_APB_AUD_EB | BIT_AON_APB_AUDIF_EB,
++			   BIT_AON_APB_VBC_EB | BIT_AON_APB_AUD_EB | BIT_AON_APB_AUDIF_EB);
++	regmap_update_bits(a->aon_apb, AON_APB_VBC_CTRL,
++			   AON_APB_VBC_CTRL_AP_MASK, 0);
++
++	/* Soft-reset VBC + AUD + AUDIF cleanly */
++	regmap_update_bits(a->aon_apb, AON_APB_RST0,
++			   BIT_AON_APB_VBC_SOFT_RST | BIT_AON_APB_AUD_SOFT_RST |
++			   BIT_AON_APB_AUDIF_SOFT_RST,
++			   BIT_AON_APB_VBC_SOFT_RST | BIT_AON_APB_AUD_SOFT_RST |
++			   BIT_AON_APB_AUDIF_SOFT_RST);
++	udelay(15);
++	regmap_update_bits(a->aon_apb, AON_APB_RST0,
++			   BIT_AON_APB_VBC_SOFT_RST | BIT_AON_APB_AUD_SOFT_RST |
++			   BIT_AON_APB_AUDIF_SOFT_RST, 0);
++
++	/* 5. PMIC global audio enable, clock, and one-time soft reset */
++	regmap_update_bits(a->pmic, PMIC_GLB_MODULE_EN0,
++			   BIT_PMIC_AUD_EN, BIT_PMIC_AUD_EN);
++	if (!a->pmic_reset_done) {
++		u32 rst = BIT_PMIC_AUDRX_RST | BIT_PMIC_AUDTX_RST | BIT_PMIC_AUD_IF_RST;
++
++		regmap_update_bits(a->pmic, PMIC_GLB_SOFT_RST0, rst, rst);
++		udelay(15);
++		regmap_update_bits(a->pmic, PMIC_GLB_SOFT_RST0, rst, 0);
++		a->pmic_reset_done = true;
++	}
++	regmap_update_bits(a->pmic, PMIC_GLB_ARM_CLK_EN0,
++			   BIT_PMIC_CLK_AUD_6P5M_EN | BIT_PMIC_CLK_AUD_IF_EN,
++			   BIT_PMIC_CLK_AUD_6P5M_EN | BIT_PMIC_CLK_AUD_IF_EN);
++	regmap_update_bits(a->pmic, PMIC_GLB_AUDIO_CTRL0,
++			   BIT_PMIC_CLK_AUD_TX_INV_EN, BIT_PMIC_CLK_AUD_TX_INV_EN);
++	regmap_update_bits(a->pmic, PMIC_GLB_XTL_WAIT_CTRL0,
++			   BIT_PMIC_XTL_EN, BIT_PMIC_XTL_EN);
++
++	/* 6. SC2721 analog digital-interface clocks & soft reset */
++	ana_update(a, AUD_CFGA_CLK_EN,
++		   BIT_CLK_AUD_6P5M_EN | BIT_CLK_AUD_1K_EN | BIT_CLK_AUD_32K_EN,
++		   BIT_CLK_AUD_6P5M_EN | BIT_CLK_AUD_1K_EN | BIT_CLK_AUD_32K_EN);
++	ana_update(a, AUD_CFGA_SOFT_RST, AUD_CFGA_RST_BITS, AUD_CFGA_RST_BITS);
++	udelay(15);
++	ana_update(a, AUD_CFGA_SOFT_RST, AUD_CFGA_RST_BITS, 0);
++
++	/* 7. Analog LDOs & bandgap/bias (VB 3.3V normal mode, BG TC_REDUCE, BIAS) */
++	ana_update(a, ANA_PMU1, VB_V_MASK, VB_V_3300MV);
++	ana_update(a, ANA_PMU0,
++		   BIT_VB_EN | BIT_VB_HDMIC_SP_PD | BIT_BG_EN | BIT_BIAS_EN |
++		   BIT_VBG_SEL | VBG_TEMP_TUNE_MASK | BIT_HMICBIAS_VREF_SEL,
++		   BIT_VB_EN | BIT_VB_HDMIC_SP_PD | BIT_BG_EN | BIT_BIAS_EN |
++		   BIT_VBG_SEL | VBG_TEMP_TC_REDUCE | BIT_HMICBIAS_VREF_SEL);
++	ana_update(a, ANA_CLK0,
++		   BIT_DIG_CLK_6P5M_EN | BIT_ANA_CLK_EN | AD_CLK_F_MASK,
++		   BIT_DIG_CLK_6P5M_EN | BIT_ANA_CLK_EN | AD_CLK_F_HALF);
++
++	/* 8. Hardware OVP / OCP protection + low-power ADC bias */
++	ana_update(a, AUD_CFGA_PRT_CFG_0, BIT_AUD_PRT_EN, BIT_AUD_PRT_EN);
++	ana_update(a, ANA_PMU3,
++		   BIT_PA_OVP_PD | BIT_PA_OVP_THD | PA_OVP_V_MASK |
++		   BIT_PA_OCP_PD | BIT_DRV_OCP_PD | DRV_OCP_MODE_MASK,
++		   BIT_PA_OVP_THD | DRV_OCP_MODE_156MA);
++	ana_update(a, ANA_PMU2,
++		   ADPGA_IBIAS_MASK | DA_IG_MASK,
++		   ADPGA_IBIAS_LP | ((u32)a->dac_gain << DA_IG_SHIFT));
++
++	/* 9. Digital codec common init (SDM workaround + ADC LRCLK invert per tiny_hw.xml) */
++	aud_update(a, AUD_DAC_CTL, BIT_AUD_DAC_MUTE_EN, 0);
++	writel_relaxed(0x9999, a->aud_base + AUD_DAC_SDM_L);
++	writel_relaxed(0x0001, a->aud_base + AUD_DAC_SDM_H);
++	writel_relaxed(0x0000, a->aud_base + AUD_SDM_CTL0);
++	aud_update(a, AUD_I2S_CTL,
++		   BIT_AUD_DAC_LR_SEL | BIT_AUD_ADC_LR_SEL,
++		   BIT_AUD_ADC_LR_SEL);
++
++	/* 10. VBC common init: internal codec link, 16-bit L16, watermarks */
++	writel_relaxed(0, a->vbc_base + VBC_DAT_FORMAT_CTRL);
++	/* DAC LR normal (BIT 14 = 1), ADC01 LR invert (BIT 13 = 0), IIS sel = 0 */
++	writel_relaxed(BIT_VBC_IIS_DAC_LR_MD, a->vbc_base + VBC_IIS_CTL1);
++	writel_relaxed((VBC_DA0_EMPTY_WM << 9) | VBC_DA0_FULL_WM,
++		       a->vbc_base + VBC_DAC01_FIFO_LVL);
++	writel_relaxed((VBC_AD0_EMPTY_WM << 9) | VBC_AD0_FULL_WM,
++		       a->vbc_base + VBC_ADC01_FIFO_LVL);
++
++	return 0;
++}
++
++/* Must be called with a->lock held */
++static void ai35g_power_put(struct ai35g_audio *a)
++{
++	if (WARN_ON(a->power_refcnt <= 0))
++		return;
++	if (--a->power_refcnt > 0)
++		return;
++
++	/* Power down SC2721 analog clocks, bias, bandgap, VB completely */
++	ana_update(a, ANA_CLK0,
++		   BIT_DIG_CLK_6P5M_EN | BIT_ANA_CLK_EN |
++		   BIT_DA_CLK_EN | BIT_DRV_CLK_EN | BIT_AD_CLK_EN, 0);
++	ana_update(a, ANA_PMU0,
++		   BIT_VB_EN | BIT_VB_HDMIC_SP_PD | BIT_BG_EN | BIT_BIAS_EN |
++		   BIT_MICBIAS_EN | BIT_MICBIAS_PLGB,
++		   BIT_MICBIAS_PLGB);
++	ana_update(a, AUD_CFGA_CLK_EN,
++		   BIT_CLK_AUD_6P5M_EN | BIT_CLK_AUD_1K_EN | BIT_CLK_AUD_32K_EN, 0);
++
++	/* Power down PMIC global audio clocks & module */
++	regmap_update_bits(a->pmic, PMIC_GLB_ARM_CLK_EN0,
++			   BIT_PMIC_CLK_AUD_6P5M_EN | BIT_PMIC_CLK_AUD_IF_EN, 0);
++	regmap_update_bits(a->pmic, PMIC_GLB_AUDIO_CTRL0,
++			   BIT_PMIC_CLK_AUD_TX_INV_EN, 0);
++	regmap_update_bits(a->pmic, PMIC_GLB_MODULE_EN0, BIT_PMIC_AUD_EN, 0);
++
++	/* Gate SoC VBC + AUD + AUDIF clocks */
++	regmap_update_bits(a->aon_apb, AON_APB_EB0,
++			   BIT_AON_APB_VBC_EB | BIT_AON_APB_AUD_EB | BIT_AON_APB_AUDIF_EB,
++			   0);
++	if (!a->sindrv_was_on)
++		regmap_update_bits(a->anlg_g6, ANLG_PHY_G6_BB_SINE_CTRL,
++				   BIT_ANLG_G6_SINDRV_ENA, 0);
++
++	ai35g_xtlbuf1_disable(a);
++
++	/* Re-enable DMA light sleep and release AP sleep XTL hold */
++	regmap_update_bits(a->pmu_apb, PMU_APB_LIGHT_SLEEP_EN,
++			   BIT_PMU_DMA_CHNALL_LSLP_ENA, BIT_PMU_DMA_CHNALL_LSLP_ENA);
++	regmap_update_bits(a->pmu_apb, PMU_APB_SLEEP_XTLON_CTRL,
++			   BIT_PMU_AP_SLEEP_XTL_ON, 0);
++}
++
++static u32 ai35g_dac_fs_code(unsigned int rate)
++{
++	switch (rate) {
++	case 48000: return 1;
++	case 44100: return 2;
++	case 32000: return 3;
++	case 24000: return 4;
++	case 22050: return 5;
++	case 16000: return 6;
++	case 12000: return 7;
++	case 11025: return 8;
++	case 9600:  return 9;
++	case 8000:  return 10;
++	default:    return 1;
++	}
++}
++
++static void ai35g_apply_spk_gain_locked(struct ai35g_audio *a)
++{
++	u32 val = ((u32)a->spk_amp_gain << PA_D_G_SHIFT) | PA_AB_G_0DB;
++
++	ana_update(a, ANA_CDC4, PA_G_MASK, val);
++}
++
++/* Must be called with a->lock held */
++static int ai35g_pb_path_on(struct ai35g_audio *a, unsigned int rate)
++{
++	if (!a->pb.path_on) {
++		ai35g_power_get(a);
++
++		/* Digital DACL + rate */
++		aud_update(a, AUD_DAC_CTL, AUD_DAC_FS_MASK, ai35g_dac_fs_code(rate));
++		aud_update(a, AUD_TOP_CTL, BIT_AUD_DAC_EN_L, BIT_AUD_DAC_EN_L);
++
++		/* Analog DAC/DRV clocks & DCL reset */
++		ana_update(a, ANA_CLK0,
++			   BIT_DA_CLK_EN | BIT_DRV_CLK_EN,
++			   BIT_DA_CLK_EN | BIT_DRV_CLK_EN);
++		ana_update(a, ANA_DCL0,
++			   BIT_DCL_EN | BIT_DRV_SOFT_EN,
++			   BIT_DCL_EN | BIT_DRV_SOFT_EN);
++		ana_update(a, ANA_DCL0, BIT_DCL_RST, BIT_DCL_RST);
++		udelay(15);
++		ana_update(a, ANA_DCL0, BIT_DCL_RST, 0);
++
++		/* ADie DACL -> 2L mono mix -> DACS */
++		ana_update(a, AUD_CFGA_LP_MODULE_CTRL,
++			   BIT_AUDIFA_DACL_EN, BIT_AUDIFA_DACL_EN);
++		ana_update(a, AUD_CFGA_ANA_ET2,
++			   AUD_DAS_MIX_SEL_MASK, AUD_DAS_MIX_SEL_2L);
++		ana_update(a, ANA_PMU2, DA_IG_MASK, (u32)a->dac_gain << DA_IG_SHIFT);
++		ana_update(a, ANA_CDC1, DAS_OS_D_MASK, DAS_OS_D_2);
++		ana_update(a, ANA_CDC3, BIT_DAS_OS_EN, BIT_DAS_OS_EN);
++		ana_update(a, ANA_CDC2, BIT_DAS_EN, BIT_DAS_EN);
++
++		/* Internal Class-D Speaker PA (matching tiny_hw.xml Inter PA Config 304) */
++		ai35g_apply_spk_gain_locked(a);
++		ana_update(a, ANA_PMU4, PA_EMI_L_MASK, 1U << PA_EMI_L_SHIFT);
++		ana_update(a, ANA_PMU5,
++			   BIT_PA_D_EN | PA_DTRI_FC_MASK,
++			   BIT_PA_D_EN | (2U << PA_DTRI_FC_SHIFT));
++
++		if (a->spk_switch) {
++			msleep(20);
++			ana_update(a, ANA_CDC2, BIT_PA_EN, BIT_PA_EN);
++			msleep(10);
++			ana_update(a, ANA_CDC3, BIT_SDAPA, BIT_SDAPA);
++		}
++		a->pb.path_on = true;
++	} else {
++		aud_update(a, AUD_DAC_CTL, AUD_DAC_FS_MASK, ai35g_dac_fs_code(rate));
++	}
++
++	return 0;
++}
++
++/* Must be called with a->lock held */
++static void ai35g_pb_path_off(struct ai35g_audio *a)
++{
++	if (!a->pb.path_on)
++		return;
++
++	a->pb.path_on = false;
++
++	ana_update(a, ANA_CDC3, BIT_SDAPA, 0);
++	msleep(10);
++	ana_update(a, ANA_CDC2, BIT_PA_EN | BIT_DAS_EN, 0);
++	ana_update(a, ANA_CDC3, BIT_DAS_OS_EN, 0);
++	ana_update(a, AUD_CFGA_LP_MODULE_CTRL, BIT_AUDIFA_DACL_EN, 0);
++	ana_update(a, ANA_CLK0, BIT_DA_CLK_EN | BIT_DRV_CLK_EN, 0);
++	ana_update(a, ANA_DCL0, BIT_DCL_EN | BIT_DRV_SOFT_EN, 0);
++	aud_update(a, AUD_TOP_CTL, BIT_AUD_DAC_EN_L, 0);
++
++	ai35g_power_put(a);
++}
++
++/* Must be called with a->lock held */
++static int ai35g_cap_path_on(struct ai35g_audio *a, unsigned int rate)
++{
++	u32 src_n = clamp_t(u32, rate / 4000, 2, 12);
++
++	if (!a->cap.path_on) {
++		ai35g_power_get(a);
++
++		/* Digital ADCL + rate (ADC_SRC_N = rate / 4000) */
++		aud_update(a, AUD_ADC_CTL, AUD_ADC_SRC_N_MASK, src_n);
++		aud_update(a, AUD_TOP_CTL, BIT_AUD_ADC_EN_L, BIT_AUD_ADC_EN_L);
++
++		/* Main MIC bias (2.8V) */
++		ana_update(a, ANA_PMU1, MICBIAS_V_MASK, MICBIAS_V_2800MV);
++		ana_update(a, ANA_PMU0,
++			   BIT_MICBIAS_EN | BIT_MICBIAS_PLGB, BIT_MICBIAS_EN);
++
++		/* Analog ADC clock + reset pulse */
++		ana_update(a, ANA_CLK0, BIT_AD_CLK_EN, BIT_AD_CLK_EN);
++		ana_update(a, ANA_CLK0, BIT_AD_CLK_RST, BIT_AD_CLK_RST);
++		udelay(10);
++		ana_update(a, ANA_CLK0, BIT_AD_CLK_RST, 0);
++
++		/* ADie ADCL interface + PGA + ADC + reset pulse */
++		ana_update(a, AUD_CFGA_LP_MODULE_CTRL,
++			   BIT_AUDIFA_ADCL_EN, BIT_AUDIFA_ADCL_EN);
++		ana_update(a, ANA_CDC0,
++			   BIT_ADPGA_IBIAS_EN | BIT_ADPGA_IBUF_EN |
++			   BIT_ADPGAL_EN | ADPGAL_BYP_MASK | BIT_ADL_EN,
++			   BIT_ADPGA_IBIAS_EN | BIT_ADPGA_IBUF_EN |
++			   BIT_ADPGAL_EN | BIT_ADL_EN);
++		ana_update(a, ANA_CDC0, BIT_ADL_RST, BIT_ADL_RST);
++		udelay(10);
++		ana_update(a, ANA_CDC0, BIT_ADL_RST, 0);
++
++		/* Capture PGA gain + MainMIC -> ADCL switch */
++		ana_update(a, ANA_CDC1, ADPGAL_G_MASK,
++			   (u32)a->cap_vol << ADPGAL_G_SHIFT);
++		if (a->cap_switch)
++			ana_update(a, ANA_CDC3, BIT_SMIC1PGAL, BIT_SMIC1PGAL);
++
++		msleep(80);
++		a->cap.path_on = true;
++	} else {
++		aud_update(a, AUD_ADC_CTL, AUD_ADC_SRC_N_MASK, src_n);
++	}
++
++	return 0;
++}
++
++/* Must be called with a->lock held */
++static void ai35g_cap_path_off(struct ai35g_audio *a)
++{
++	if (!a->cap.path_on)
++		return;
++
++	a->cap.path_on = false;
++
++	ana_update(a, ANA_CDC3, BIT_SMIC1PGAL, 0);
++	ana_update(a, ANA_CDC0,
++		   BIT_ADPGA_IBIAS_EN | BIT_ADPGA_IBUF_EN |
++		   BIT_ADPGAL_EN | BIT_ADL_EN, 0);
++	ana_update(a, AUD_CFGA_LP_MODULE_CTRL, BIT_AUDIFA_ADCL_EN, 0);
++	ana_update(a, ANA_CLK0, BIT_AD_CLK_EN | BIT_AD_CLK_RST, BIT_AD_CLK_RST);
++	ana_update(a, ANA_PMU0,
++		   BIT_MICBIAS_EN | BIT_MICBIAS_PLGB, BIT_MICBIAS_PLGB);
++	aud_update(a, AUD_TOP_CTL, BIT_AUD_ADC_EN_L, 0);
++
++	ai35g_power_put(a);
++}
++
++/* PCM hardware definitions (mono S16_LE matching watch physical speaker & main mic) */
++static const struct snd_pcm_hardware ai35g_pb_hw = {
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
++		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_11025 |
++		 SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_22050 |
++		 SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 |
++		 SNDRV_PCM_RATE_48000,
++	.rate_min = 8000,
++	.rate_max = 48000,
++	.channels_min = 1,
++	.channels_max = 1,
++	.buffer_bytes_max = AI35G_PCM_BUF_MAX,
++	.period_bytes_min = AI35G_PCM_PERIOD_STEP,
++	.period_bytes_max = 32 * 1024,
++	.periods_min = 2,
++	.periods_max = AI35G_MAX_PERIODS,
++};
++
++static const struct snd_pcm_hardware ai35g_cap_hw = {
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
++		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |
++		 SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000,
++	.rate_min = 8000,
++	.rate_max = 48000,
++	.channels_min = 1,
++	.channels_max = 1,
++	.buffer_bytes_max = AI35G_PCM_BUF_MAX,
++	.period_bytes_min = AI35G_PCM_PERIOD_STEP,
++	.period_bytes_max = 32 * 1024,
++	.periods_min = 2,
++	.periods_max = AI35G_MAX_PERIODS,
++};
++
++static void ai35g_dma_complete(void *param)
++{
++	struct ai35g_stream *s = param;
++
++	s->irq_count++;
++	if (s->running && s->substream)
++		snd_pcm_period_elapsed(s->substream);
++}
++
++static struct ai35g_stream *ai35g_get_stream(struct ai35g_audio *a,
++					     struct snd_pcm_substream *sub)
++{
++	return sub->stream == SNDRV_PCM_STREAM_PLAYBACK ? &a->pb : &a->cap;
++}
++
++static int ai35g_pcm_open(struct snd_pcm_substream *substream)
++{
++	struct ai35g_audio *a = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct ai35g_stream *s = ai35g_get_stream(a, substream);
++	int ret;
++
++	runtime->hw = (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) ?
++		      ai35g_pb_hw : ai35g_cap_hw;
++
++	ret = snd_pcm_hw_constraint_step(runtime, 0,
++					 SNDRV_PCM_HW_PARAM_PERIOD_BYTES,
++					 AI35G_PCM_PERIOD_STEP);
++	if (ret < 0)
++		return ret;
++
++	ret = snd_pcm_hw_constraint_step(runtime, 0,
++					 SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
++					 AI35G_PCM_PERIOD_STEP);
++	if (ret < 0)
++		return ret;
++
++	ret = snd_pcm_hw_constraint_integer(runtime, SNDRV_PCM_HW_PARAM_PERIODS);
++	if (ret < 0)
++		return ret;
++
++	mutex_lock(&a->lock);
++	s->substream = substream;
++	mutex_unlock(&a->lock);
++	return 0;
++}
++
++static int ai35g_pcm_hw_free(struct snd_pcm_substream *substream)
++{
++	struct ai35g_audio *a = snd_pcm_substream_chip(substream);
++	struct ai35g_stream *s = ai35g_get_stream(a, substream);
++
++	mutex_lock(&a->lock);
++	if (s->chan)
++		dmaengine_terminate_sync(s->chan);
++	s->desc = NULL;
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++		ai35g_pb_path_off(a);
++	else
++		ai35g_cap_path_off(a);
++	mutex_unlock(&a->lock);
++	return 0;
++}
++
++static int ai35g_pcm_close(struct snd_pcm_substream *substream)
++{
++	struct ai35g_audio *a = snd_pcm_substream_chip(substream);
++	struct ai35g_stream *s = ai35g_get_stream(a, substream);
++
++	mutex_lock(&a->lock);
++	if (s->chan)
++		dmaengine_terminate_sync(s->chan);
++	s->desc = NULL;
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++		ai35g_pb_path_off(a);
++	else
++		ai35g_cap_path_off(a);
++	s->substream = NULL;
++	mutex_unlock(&a->lock);
++	return 0;
++}
++
++static int ai35g_pcm_prepare(struct snd_pcm_substream *substream)
++{
++	struct ai35g_audio *a = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct ai35g_stream *s = ai35g_get_stream(a, substream);
++	bool is_pb = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
++	size_t period_bytes = snd_pcm_lib_period_bytes(substream);
++	unsigned int periods = runtime->periods;
++	struct dma_slave_config cfg = {};
++	struct sprd_dma_linklist link = {};
++	struct scatterlist *sg;
++	enum dma_transfer_direction dir;
++	unsigned long flags;
++	unsigned int i;
++	int ret;
++
++	if (periods < 2 || periods > AI35G_MAX_PERIODS)
++		return -EINVAL;
++
++	sg = kcalloc(periods, sizeof(*sg), GFP_KERNEL);
++	if (!sg)
++		return -ENOMEM;
++
++	mutex_lock(&a->lock);
++
++	dmaengine_terminate_sync(s->chan);
++	s->desc = NULL;
++
++	if (is_pb)
++		ret = ai35g_pb_path_on(a, runtime->rate);
++	else
++		ret = ai35g_cap_path_on(a, runtime->rate);
++	if (ret)
++		goto out_unlock;
++
++	/* Clear VBC channel FIFO before arming DMA */
++	if (is_pb)
++		vbc_update(a, VBC_MODULE_CLR,
++			   BIT_VBC_DAC0_FIFO_CLR | BIT_VBC_DAC_DGMIXER_CLR,
++			   BIT_VBC_DAC0_FIFO_CLR | BIT_VBC_DAC_DGMIXER_CLR);
++	else
++		vbc_update(a, VBC_MODULE_CLR,
++			   BIT_VBC_ADC0_FIFO_CLR, BIT_VBC_ADC0_FIFO_CLR);
++
++	cfg.src_addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
++	cfg.dst_addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
++	if (is_pb) {
++		cfg.src_maxburst = VBC_DA0_FULL_WM * 2;		/* 160 B */
++		cfg.src_addr = runtime->dma_addr;
++		cfg.dst_addr = AI35G_VBC_PHYS + VBC_DAC0_FIFO_OFF;
++		dir = DMA_MEM_TO_DEV;
++	} else {
++		cfg.src_maxburst = VBC_AD0_FULL_WM * 2;		/* 480 B */
++		cfg.src_addr = AI35G_VBC_PHYS + VBC_ADC0_FIFO_OFF;
++		cfg.dst_addr = runtime->dma_addr;
++		dir = DMA_DEV_TO_MEM;
++	}
++
++	ret = dmaengine_slave_config(s->chan, &cfg);
++	if (ret) {
++		dev_err(a->dev, "dma slave_config failed: %d\n", ret);
++		goto out_unlock;
++	}
++
++	sg_init_table(sg, periods);
++	for (i = 0; i < periods; i++) {
++		sg_dma_address(&sg[i]) = runtime->dma_addr + i * period_bytes;
++		sg_dma_len(&sg[i]) = period_bytes;
++	}
++
++	link.virt_addr = (unsigned long)s->ll_virt;
++	link.phy_addr = s->ll_phys;
++
++	flags = SPRD_DMA_FLAGS(SPRD_DMA_CHN_MODE_NONE, SPRD_DMA_NO_TRG,
++			       SPRD_DMA_FRAG_REQ, SPRD_DMA_TRANS_INT);
++	s->desc = s->chan->device->device_prep_slave_sg(s->chan, sg, periods,
++							dir, flags, &link);
++	if (!s->desc) {
++		dev_err(a->dev, "dma prep_slave_sg failed (periods=%u, pbytes=%zu)\n",
++			periods, period_bytes);
++		ret = -ENOMEM;
++		goto out_unlock;
++	}
++
++	if (!runtime->no_period_wakeup) {
++		s->desc->callback = ai35g_dma_complete;
++		s->desc->callback_param = s;
++	}
++
++out_unlock:
++	mutex_unlock(&a->lock);
++	kfree(sg);
++	return ret;
++}
++
++static int ai35g_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
++{
++	struct ai35g_audio *a = snd_pcm_substream_chip(substream);
++	struct ai35g_stream *s = ai35g_get_stream(a, substream);
++	bool is_pb = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
++	unsigned long flags;
++	int ret = 0;
++
++	spin_lock_irqsave(&a->io_lock, flags);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++		if (!s->desc) {
++			ret = -EINVAL;
++			break;
++		}
++		s->running = true;
++		s->irq_count = 0;
++
++		if (is_pb) {
++			u32 dg = ai35g_dg_table[clamp(a->master_vol, 0, 64)];
++
++			vbc_update(a, VBC_CHN_EN,
++				   BIT_VBC_DAC0_DP_EN, BIT_VBC_DAC0_DP_EN);
++			vbc_update(a, VBC_ENABLE_CTRL,
++				   BIT_VBC_DAC0_DMA_EN, BIT_VBC_DAC0_DMA_EN);
++			vbc_update(a, VBC_DAC_DGMIXER_DG0, 0xFFFF, dg);
++			vbc_update(a, VBC_DAC_DG_CTRL,
++				   (0x1FFFU << VBC_DAC_DGMIXER_STP_SHIFT) |
++				   BIT_VBC_DAC0_DGMIXER_EN,
++				   (4096U << VBC_DAC_DGMIXER_STP_SHIFT) |
++				   BIT_VBC_DAC0_DGMIXER_EN);
++			/* Hardware requirement: pre-fill FIFO before enabling FIFO */
++			writel_relaxed(0, a->vbc_base + VBC_DAC0_FIFO_OFF);
++			writel_relaxed(0, a->vbc_base + VBC_DAC1_FIFO_OFF);
++
++			s->cookie = dmaengine_submit(s->desc);
++			ret = dma_submit_error(s->cookie);
++			if (ret) {
++				s->running = false;
++				break;
++			}
++			dma_async_issue_pending(s->chan);
++
++			vbc_update(a, VBC_ENABLE_CTRL,
++				   BIT_VBC_DAC0_FIFO_EN, BIT_VBC_DAC0_FIFO_EN);
++		} else {
++			vbc_update(a, VBC_CHN_EN,
++				   BIT_VBC_ADC0_DP_EN, BIT_VBC_ADC0_DP_EN);
++			vbc_update(a, VBC_ENABLE_CTRL,
++				   BIT_VBC_ADC0_DMA_EN, BIT_VBC_ADC0_DMA_EN);
++
++			s->cookie = dmaengine_submit(s->desc);
++			ret = dma_submit_error(s->cookie);
++			if (ret) {
++				s->running = false;
++				break;
++			}
++			dma_async_issue_pending(s->chan);
++
++			vbc_update(a, VBC_ENABLE_CTRL,
++				   BIT_VBC_ADC0_FIFO_EN, BIT_VBC_ADC0_FIFO_EN);
++		}
++		break;
++
++	case SNDRV_PCM_TRIGGER_STOP:
++		s->running = false;
++		if (is_pb) {
++			vbc_update(a, VBC_ENABLE_CTRL, BIT_VBC_DAC0_DMA_EN, 0);
++			vbc_update(a, VBC_DAC_DGMIXER_DG0, 0xFFFF, 0);
++			vbc_update(a, VBC_ENABLE_CTRL, BIT_VBC_DAC0_FIFO_EN, 0);
++			vbc_update(a, VBC_CHN_EN, BIT_VBC_DAC0_DP_EN, 0);
++		} else {
++			vbc_update(a, VBC_ENABLE_CTRL,
++				   BIT_VBC_ADC0_DMA_EN | BIT_VBC_ADC0_FIFO_EN, 0);
++			vbc_update(a, VBC_CHN_EN, BIT_VBC_ADC0_DP_EN, 0);
++		}
++		dmaengine_terminate_async(s->chan);
++		break;
++
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	spin_unlock_irqrestore(&a->io_lock, flags);
++	return ret;
++}
++
++static snd_pcm_uframes_t ai35g_pcm_pointer(struct snd_pcm_substream *substream)
++{
++	struct ai35g_audio *a = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct ai35g_stream *s = ai35g_get_stream(a, substream);
++	struct dma_tx_state state = {};
++	enum dma_status status;
++	size_t buf_bytes = snd_pcm_lib_buffer_bytes(substream);
++	size_t pos = 0;
++
++	if (!s->running)
++		return 0;
++
++	status = dmaengine_tx_status(s->chan, s->cookie, &state);
++	if (status == DMA_ERROR)
++		return 0;
++
++	/* sprd-dma reports current physical transfer address in state.residue */
++	if (state.residue >= runtime->dma_addr &&
++	    state.residue < runtime->dma_addr + buf_bytes)
++		pos = state.residue - runtime->dma_addr;
++
++	/*
++	 * Guard against AXI write-buffer lag where TRANS_INT fires a few bytes
++	 * before DES_ADDR/SRC_ADDR crosses the exact period boundary.
++	 */
++	if (s->irq_count > 0 && runtime->periods > 0) {
++		size_t pbytes = snd_pcm_lib_period_bytes(substream);
++		size_t irq_pos = (s->irq_count % runtime->periods) * pbytes;
++		ssize_t delta = (ssize_t)pos - (ssize_t)irq_pos;
++
++		if (delta < -(ssize_t)(buf_bytes / 2))
++			delta += buf_bytes;
++		else if (delta > (ssize_t)(buf_bytes / 2))
++			delta -= buf_bytes;
++
++		if (delta < 0 && -delta <= (ssize_t)(pbytes / 2))
++			pos = irq_pos;
++	}
++
++	return bytes_to_frames(runtime, pos);
++}
++
++static const struct snd_pcm_ops ai35g_pcm_ops = {
++	.open		= ai35g_pcm_open,
++	.close		= ai35g_pcm_close,
++	.hw_free	= ai35g_pcm_hw_free,
++	.prepare	= ai35g_pcm_prepare,
++	.trigger	= ai35g_pcm_trigger,
++	.pointer	= ai35g_pcm_pointer,
++};
++
++/* ---------------- ALSA Mixer Controls ---------------- */
++
++static const DECLARE_TLV_DB_SCALE(ai35g_master_tlv, -4800, 75, 1);
++static const DECLARE_TLV_DB_SCALE(ai35g_spk_tlv, 0, 150, 0);
++static const DECLARE_TLV_DB_SCALE(ai35g_dac_tlv, -1500, 75, 0);
++static const DECLARE_TLV_DB_SCALE(ai35g_cap_tlv, 0, 300, 0);
++
++static int ai35g_master_vol_info(struct snd_kcontrol *kctl,
++				 struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 64;
++	return 0;
++}
++
++static int ai35g_master_vol_get(struct snd_kcontrol *kctl,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++
++	ucontrol->value.integer.value[0] = a->master_vol;
++	return 0;
++}
++
++static int ai35g_master_vol_put(struct snd_kcontrol *kctl,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++	int val = clamp_t(int, ucontrol->value.integer.value[0], 0, 64);
++	unsigned long flags;
++	int changed = 0;
++
++	mutex_lock(&a->lock);
++	if (a->master_vol != val) {
++		a->master_vol = val;
++		changed = 1;
++		spin_lock_irqsave(&a->io_lock, flags);
++		if (a->pb.running)
++			vbc_update(a, VBC_DAC_DGMIXER_DG0, 0xFFFF,
++				   ai35g_dg_table[val]);
++		spin_unlock_irqrestore(&a->io_lock, flags);
++	}
++	mutex_unlock(&a->lock);
++	return changed;
++}
++
++static int ai35g_bool_info(struct snd_kcontrol *kctl,
++			   struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 1;
++	return 0;
++}
++
++static int ai35g_spk_sw_get(struct snd_kcontrol *kctl,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++
++	ucontrol->value.integer.value[0] = a->spk_switch;
++	return 0;
++}
++
++static int ai35g_spk_sw_put(struct snd_kcontrol *kctl,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++	int val = !!ucontrol->value.integer.value[0];
++	int changed = 0;
++
++	mutex_lock(&a->lock);
++	if (a->spk_switch != val) {
++		a->spk_switch = val;
++		changed = 1;
++		if (a->pb.path_on) {
++			if (val) {
++				ana_update(a, ANA_CDC2, BIT_PA_EN, BIT_PA_EN);
++				msleep(10);
++				ana_update(a, ANA_CDC3, BIT_SDAPA, BIT_SDAPA);
++			} else {
++				ana_update(a, ANA_CDC3, BIT_SDAPA, 0);
++				msleep(10);
++				ana_update(a, ANA_CDC2, BIT_PA_EN, 0);
++			}
++		}
++	}
++	mutex_unlock(&a->lock);
++	return changed;
++}
++
++static int ai35g_spk_gain_info(struct snd_kcontrol *kctl,
++			       struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 2;
++	return 0;
++}
++
++static int ai35g_spk_gain_get(struct snd_kcontrol *kctl,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++
++	ucontrol->value.integer.value[0] = a->spk_amp_gain;
++	return 0;
++}
++
++static int ai35g_spk_gain_put(struct snd_kcontrol *kctl,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++	int val = clamp_t(int, ucontrol->value.integer.value[0], 0, 2);
++	int changed = 0;
++
++	mutex_lock(&a->lock);
++	if (a->spk_amp_gain != val) {
++		a->spk_amp_gain = val;
++		changed = 1;
++		if (a->pb.path_on)
++			ai35g_apply_spk_gain_locked(a);
++	}
++	mutex_unlock(&a->lock);
++	return changed;
++}
++
++static int ai35g_dac_gain_info(struct snd_kcontrol *kctl,
++			       struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 3;
++	return 0;
++}
++
++static int ai35g_dac_gain_get(struct snd_kcontrol *kctl,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++
++	ucontrol->value.integer.value[0] = a->dac_gain;
++	return 0;
++}
++
++static int ai35g_dac_gain_put(struct snd_kcontrol *kctl,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++	int val = clamp_t(int, ucontrol->value.integer.value[0], 0, 3);
++	int changed = 0;
++
++	mutex_lock(&a->lock);
++	if (a->dac_gain != val) {
++		a->dac_gain = val;
++		changed = 1;
++		if (a->pb.path_on)
++			ana_update(a, ANA_PMU2, DA_IG_MASK,
++				   (u32)val << DA_IG_SHIFT);
++	}
++	mutex_unlock(&a->lock);
++	return changed;
++}
++
++static int ai35g_cap_vol_info(struct snd_kcontrol *kctl,
++			      struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 7;
++	return 0;
++}
++
++static int ai35g_cap_vol_get(struct snd_kcontrol *kctl,
++			     struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++
++	ucontrol->value.integer.value[0] = a->cap_vol;
++	return 0;
++}
++
++static int ai35g_cap_vol_put(struct snd_kcontrol *kctl,
++			     struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++	int val = clamp_t(int, ucontrol->value.integer.value[0], 0, 7);
++	int changed = 0;
++
++	mutex_lock(&a->lock);
++	if (a->cap_vol != val) {
++		a->cap_vol = val;
++		changed = 1;
++		if (a->cap.path_on)
++			ana_update(a, ANA_CDC1, ADPGAL_G_MASK,
++				   (u32)val << ADPGAL_G_SHIFT);
++	}
++	mutex_unlock(&a->lock);
++	return changed;
++}
++
++static int ai35g_cap_sw_get(struct snd_kcontrol *kctl,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++
++	ucontrol->value.integer.value[0] = a->cap_switch;
++	return 0;
++}
++
++static int ai35g_cap_sw_put(struct snd_kcontrol *kctl,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++	int val = !!ucontrol->value.integer.value[0];
++	int changed = 0;
++
++	mutex_lock(&a->lock);
++	if (a->cap_switch != val) {
++		a->cap_switch = val;
++		changed = 1;
++		if (a->cap.path_on)
++			ana_update(a, ANA_CDC3, BIT_SMIC1PGAL,
++				   val ? BIT_SMIC1PGAL : 0);
++	}
++	mutex_unlock(&a->lock);
++	return changed;
++}
++
++static const struct snd_kcontrol_new ai35g_controls[] = {
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Master Playback Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.info = ai35g_master_vol_info,
++		.get = ai35g_master_vol_get,
++		.put = ai35g_master_vol_put,
++		.tlv = { .p = ai35g_master_tlv },
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Master Playback Switch",
++		.info = ai35g_bool_info,
++		.get = ai35g_spk_sw_get,
++		.put = ai35g_spk_sw_put,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Speaker Amp Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.info = ai35g_spk_gain_info,
++		.get = ai35g_spk_gain_get,
++		.put = ai35g_spk_gain_put,
++		.tlv = { .p = ai35g_spk_tlv },
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "DAC Playback Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.info = ai35g_dac_gain_info,
++		.get = ai35g_dac_gain_get,
++		.put = ai35g_dac_gain_put,
++		.tlv = { .p = ai35g_dac_tlv },
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Capture Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.info = ai35g_cap_vol_info,
++		.get = ai35g_cap_vol_get,
++		.put = ai35g_cap_vol_put,
++		.tlv = { .p = ai35g_cap_tlv },
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Capture Switch",
++		.info = ai35g_bool_info,
++		.get = ai35g_cap_sw_get,
++		.put = ai35g_cap_sw_put,
++	},
++};
++
++/* Sysfs status dump for power & hardware diagnostics */
++static ssize_t status_show(struct device *dev, struct device_attribute *attr,
++			   char *buf)
++{
++	struct ai35g_audio *a = dev_get_drvdata(dev);
++	unsigned int eb0 = 0, xtl = 0, pmic_en = 0;
++	u32 pmu0 = 0, cdc2 = 0, cdc3 = 0, sts7 = 0;
++	int len;
++
++	mutex_lock(&a->lock);
++	regmap_read(a->aon_apb, AON_APB_EB0, &eb0);
++	regmap_read(a->pmu_apb, PMU_APB_XTLBUF1_REL_CFG, &xtl);
++	regmap_read(a->pmic, PMIC_GLB_MODULE_EN0, &pmic_en);
++	if (pmic_en & BIT_PMIC_AUD_EN) {
++		pmu0 = ana_read(a, ANA_PMU0);
++		cdc2 = ana_read(a, ANA_CDC2);
++		cdc3 = ana_read(a, ANA_CDC3);
++		sts7 = ana_read(a, ANA_STS7);
++	}
++	len = sysfs_emit(buf,
++			 "power_refcnt=%d pb_on=%d pb_run=%d pb_irqs=%llu "
++			 "cap_on=%d cap_run=%d cap_irqs=%llu\n"
++			 "aon_eb0=0x%08x xtlbuf1=0x%08x pmic_en0=0x%04x\n"
++			 "ana_pmu0=0x%04x ana_cdc2=0x%04x ana_cdc3=0x%04x ana_sts7=0x%04x\n",
++			 a->power_refcnt, a->pb.path_on, a->pb.running, a->pb.irq_count,
++			 a->cap.path_on, a->cap.running, a->cap.irq_count,
++			 eb0, xtl, pmic_en, pmu0, cdc2, cdc3, sts7);
++	mutex_unlock(&a->lock);
++	return len;
++}
++static DEVICE_ATTR_RO(status);
++
++static int ai35g_audio_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *np = dev->of_node;
++	struct snd_card *card;
++	struct ai35g_audio *a;
++	struct snd_pcm *pcm;
++	struct device *dma_dev;
++	unsigned int i;
++	int ret;
++
++	a = devm_kzalloc(dev, sizeof(*a), GFP_KERNEL);
++	if (!a)
++		return -ENOMEM;
++
++	a->dev = dev;
++	mutex_init(&a->lock);
++	spin_lock_init(&a->io_lock);
++
++	/* Safe defaults matching watch tiny_hw.xml (master at -6 dB) */
++	a->master_vol = 56;
++	a->spk_switch = 1;
++	a->spk_amp_gain = 2;
++	a->dac_gain = 2;
++	a->cap_vol = 5;
++	a->cap_switch = 1;
++
++	a->pmic = dev_get_regmap(dev->parent, NULL);
++	if (!a->pmic)
++		return dev_err_probe(dev, -EPROBE_DEFER, "no parent PMIC regmap\n");
++
++	if (of_property_read_u32(np, "reg", &a->ana_base))
++		a->ana_base = 0x0700;
++
++	a->aon_apb = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-aon-apb");
++	if (IS_ERR(a->aon_apb))
++		return dev_err_probe(dev, PTR_ERR(a->aon_apb), "no aon-apb syscon\n");
++
++	a->pmu_apb = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-pmu-apb");
++	if (IS_ERR(a->pmu_apb))
++		return dev_err_probe(dev, PTR_ERR(a->pmu_apb), "no pmu-apb syscon\n");
++
++	a->anlg_g6 = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-anlg-phy-g6");
++	if (IS_ERR(a->anlg_g6))
++		return dev_err_probe(dev, PTR_ERR(a->anlg_g6), "no anlg-phy-g6 syscon\n");
++
++	a->vbc_base = devm_ioremap(dev, AI35G_VBC_PHYS, AI35G_VBC_SIZE);
++	a->aud_base = devm_ioremap(dev, AI35G_AUD_DP_PHYS, AI35G_AUD_DP_SIZE);
++	a->clk_sts_base = devm_ioremap(dev, AI35G_CLK_STABLE_PHYS, 4);
++	if (!a->vbc_base || !a->aud_base || !a->clk_sts_base)
++		return -ENOMEM;
++
++	a->pb.chan = dma_request_chan(dev, "da0");
++	if (IS_ERR(a->pb.chan))
++		return dev_err_probe(dev, PTR_ERR(a->pb.chan), "request da0 DMA failed\n");
++
++	a->cap.chan = dma_request_chan(dev, "ad0");
++	if (IS_ERR(a->cap.chan)) {
++		ret = dev_err_probe(dev, PTR_ERR(a->cap.chan), "request ad0 DMA failed\n");
++		goto err_rel_pb;
++	}
++
++	dma_dev = a->pb.chan->device->dev;
++	dma_coerce_mask_and_coherent(dma_dev, DMA_BIT_MASK(32));
++
++	a->pb.ll_virt = dmam_alloc_coherent(dma_dev, AI35G_DMA_LL_BYTES,
++					    &a->pb.ll_phys, GFP_KERNEL);
++	a->cap.ll_virt = dmam_alloc_coherent(a->cap.chan->device->dev,
++					     AI35G_DMA_LL_BYTES,
++					     &a->cap.ll_phys, GFP_KERNEL);
++	if (!a->pb.ll_virt || !a->cap.ll_virt) {
++		ret = -ENOMEM;
++		goto err_rel_cap;
++	}
++
++	ret = snd_devm_card_new(dev, SNDRV_DEFAULT_IDX1, "ai35gaudio",
++				THIS_MODULE, 0, &card);
++	if (ret < 0)
++		goto err_rel_cap;
++
++	a->card = card;
++	strscpy(card->driver, "ai35g-audio", sizeof(card->driver));
++	strscpy(card->shortname, "Ai35G Audio", sizeof(card->shortname));
++	strscpy(card->longname, "Microwear Ai35G SC9832E/SC2721 Audio",
++		sizeof(card->longname));
++
++	ret = snd_pcm_new(card, "Ai35G PCM", 0, 1, 1, &pcm);
++	if (ret < 0)
++		goto err_rel_cap;
++
++	a->pcm = pcm;
++	pcm->private_data = a;
++	strscpy(pcm->name, "SC2721 Speaker/Mic", sizeof(pcm->name));
++	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &ai35g_pcm_ops);
++	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_CAPTURE, &ai35g_pcm_ops);
++
++	ret = snd_pcm_set_managed_buffer(
++		pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream,
++		SNDRV_DMA_TYPE_DEV, dma_dev, AI35G_PCM_BUF_MAX, AI35G_PCM_BUF_MAX);
++	if (ret < 0)
++		goto err_rel_cap;
++
++	ret = snd_pcm_set_managed_buffer(
++		pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream,
++		SNDRV_DMA_TYPE_DEV, a->cap.chan->device->dev,
++		AI35G_PCM_BUF_MAX, AI35G_PCM_BUF_MAX);
++	if (ret < 0)
++		goto err_rel_cap;
++
++	for (i = 0; i < ARRAY_SIZE(ai35g_controls); i++) {
++		ret = snd_ctl_add(card, snd_ctl_new1(&ai35g_controls[i], a));
++		if (ret < 0)
++			goto err_rel_cap;
++	}
++
++	ret = snd_card_register(card);
++	if (ret < 0)
++		goto err_rel_cap;
++
++	platform_set_drvdata(pdev, a);
++	device_create_file(dev, &dev_attr_status);
++
++	dev_info(dev, "registered native ALSA card \"%s\" (ana=0x%x, da0/ad0 AP DMA)\n",
++		 card->shortname, a->ana_base);
++	return 0;
++
++err_rel_cap:
++	dma_release_channel(a->cap.chan);
++err_rel_pb:
++	dma_release_channel(a->pb.chan);
++	return ret;
++}
++
++static void ai35g_audio_remove(struct platform_device *pdev)
++{
++	struct ai35g_audio *a = platform_get_drvdata(pdev);
++
++	device_remove_file(&pdev->dev, &dev_attr_status);
++	mutex_lock(&a->lock);
++	if (a->pb.chan)
++		dmaengine_terminate_sync(a->pb.chan);
++	if (a->cap.chan)
++		dmaengine_terminate_sync(a->cap.chan);
++	ai35g_pb_path_off(a);
++	ai35g_cap_path_off(a);
++	mutex_unlock(&a->lock);
++	if (a->cap.chan)
++		dma_release_channel(a->cap.chan);
++	if (a->pb.chan)
++		dma_release_channel(a->pb.chan);
++}
++
++static const struct of_device_id ai35g_audio_of_match[] = {
++	{ .compatible = "sprd,sc2721-audio-codec" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ai35g_audio_of_match);
++
++static struct platform_driver ai35g_audio_driver = {
++	.driver = {
++		.name = "sc2721-audio",
++		.of_match_table = ai35g_audio_of_match,
++	},
++	.probe = ai35g_audio_probe,
++	.remove = ai35g_audio_remove,
++};
++module_platform_driver(ai35g_audio_driver);
++
++MODULE_DESCRIPTION("Native SC9832E/SC2721 ALSA Audio Driver for Microwear Ai35G");
++MODULE_LICENSE("GPL");
+-- 
+2.43.0
+

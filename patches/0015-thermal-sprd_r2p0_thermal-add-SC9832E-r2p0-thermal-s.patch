@@ -1,0 +1,201 @@
+From cf481b995045c213d4ea8c7e59a5d7b88e38ee04 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:02:22 +0000
+Subject: [PATCH 15/23] thermal: sprd_r2p0_thermal: add SC9832E r2p0 thermal
+ sensor driver
+
+---
+ drivers/thermal/Kconfig             |   7 ++
+ drivers/thermal/Makefile            |   1 +
+ drivers/thermal/sprd_r2p0_thermal.c | 149 ++++++++++++++++++++++++++++
+ 3 files changed, 157 insertions(+)
+ create mode 100644 drivers/thermal/sprd_r2p0_thermal.c
+
+diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
+index 174362104..8cca82a67 100644
+--- a/drivers/thermal/Kconfig
++++ b/drivers/thermal/Kconfig
+@@ -503,6 +503,13 @@ config UNIPHIER_THERMAL
+ 	  thermal framework. The driver supports CPU thermal zone temperature
+ 	  reporting and a couple of trip points.
+ 
++config SPRD_R2P0_THERMAL
++	tristate "Temperature sensor on Spreadtrum SC9832E (r2p0)"
++	depends on ARCH_SPRD || COMPILE_TEST
++	help
++	  Support for the Spreadtrum r2p0 thermal sensors (0x402f0000 GPU,
++	  0x40300000 CPU) on SC9832E / SL8541E SoCs.
++
+ config SPRD_THERMAL
+ 	tristate "Temperature sensor on Spreadtrum SoCs"
+ 	depends on ARCH_SPRD || COMPILE_TEST
+diff --git a/drivers/thermal/Makefile b/drivers/thermal/Makefile
+index 3b249195c..ad732fec4 100644
+--- a/drivers/thermal/Makefile
++++ b/drivers/thermal/Makefile
+@@ -67,6 +67,7 @@ obj-$(CONFIG_UNIPHIER_THERMAL)	+= uniphier_thermal.o
+ obj-$(CONFIG_AMLOGIC_THERMAL)     += amlogic_thermal.o
+ obj-y				+= spacemit/
+ obj-$(CONFIG_SPRD_THERMAL)	+= sprd_thermal.o
++obj-$(CONFIG_SPRD_R2P0_THERMAL)	+= sprd_r2p0_thermal.o
+ obj-$(CONFIG_KHADAS_MCU_FAN_THERMAL)	+= khadas_mcu_fan.o
+ obj-$(CONFIG_LOONGSON2_THERMAL)	+= loongson2_thermal.o
+ obj-$(CONFIG_THERMAL_CORE_TESTING)	+= testing/
+diff --git a/drivers/thermal/sprd_r2p0_thermal.c b/drivers/thermal/sprd_r2p0_thermal.c
+new file mode 100644
+index 000000000..fe75cb6ca
+--- /dev/null
++++ b/drivers/thermal/sprd_r2p0_thermal.c
+@@ -0,0 +1,149 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc/Spreadtrum r2p0 thermal sensor driver (SC9832E / SL8541E)
++ *
++ * Exact register offsets from vendor 4.4.83 kernel (0x10d1590 table):
++ *   0x00 CTL (BIT0=EN, BIT1=MON_EN, BIT4=SET_RDY/RDY_ST for algor_ver=1)
++ *   0x04 INT_EN, 0x08 INT_STS, 0x0c INT_RAW_STS
++ *   0x10 DET_PERIOD (0x800), 0x18 INT_CLR
++ *   0x24..0x2c THRES0..2
++ *   0x30 MON_PERIOD (0x40), 0x34 MON_CTL (0x09)
++ *   0x38 RAW_TEMP (mask 0xff)
++ *
++ * Nominal linear conversion (algor_ver=1, no efuse driver yet):
++ *   temp_mC = raw * cal_k - cal_b  (cal_k=903, cal_b=71290)
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/thermal.h>
++
++#define R2P0_THM_CTL		0x00
++#define R2P0_THM_INT_EN		0x04
++#define R2P0_THM_DET_PERIOD	0x10
++#define R2P0_THM_INT_CLR	0x18
++#define R2P0_THM_MON_PERIOD	0x30
++#define R2P0_THM_MON_CTL	0x34
++#define R2P0_THM_RAW_TEMP	0x38
++#define R2P0_THM_RAW_MASK	0xff
++
++#define R2P0_CTL_EN		BIT(0)
++#define R2P0_CTL_MON_EN		BIT(1)
++#define R2P0_CTL_SET_RDY	BIT(4)
++
++struct sprd_r2p0_thm {
++	void __iomem *base;
++	struct clk *clk;
++	struct thermal_zone_device *tzd;
++	u32 cal_k;
++	u32 cal_b;
++	u32 temp_off;
++};
++
++static int sprd_r2p0_read_temp(struct thermal_zone_device *tz, int *temp)
++{
++	struct sprd_r2p0_thm *thm = thermal_zone_device_priv(tz);
++	u32 raw = readl(thm->base + thm->temp_off) & R2P0_THM_RAW_MASK;
++	int mc = (int)raw * (int)thm->cal_k - (int)thm->cal_b;
++
++	*temp = clamp(mc, -40000, 120000);
++	return 0;
++}
++
++static const struct thermal_zone_device_ops sprd_r2p0_ops = {
++	.get_temp = sprd_r2p0_read_temp,
++};
++
++static int sprd_r2p0_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct sprd_r2p0_thm *thm;
++	u32 val, r38, r3c, r54, r5c;
++	int ret;
++
++	thm = devm_kzalloc(dev, sizeof(*thm), GFP_KERNEL);
++	if (!thm)
++		return -ENOMEM;
++
++	thm->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(thm->base))
++		return PTR_ERR(thm->base);
++
++	thm->clk = devm_clk_get_enabled(dev, "enable");
++	if (IS_ERR(thm->clk))
++		return dev_err_probe(dev, PTR_ERR(thm->clk), "enable clock failed\n");
++
++	thm->cal_k = 903;
++	thm->cal_b = 71290;
++	thm->temp_off = R2P0_THM_RAW_TEMP;
++	of_property_read_u32(dev->of_node, "sprd,cal-k", &thm->cal_k);
++	of_property_read_u32(dev->of_node, "sprd,cal-b", &thm->cal_b);
++	of_property_read_u32(dev->of_node, "sprd,temp-offset", &thm->temp_off);
++
++	/* Poll-only init: keep hardware overheat IRQ masked without efuse cal */
++	writel(0, thm->base + R2P0_THM_INT_EN);
++	writel(0xffffffff, thm->base + R2P0_THM_INT_CLR);
++
++	val = readl(thm->base + R2P0_THM_DET_PERIOD) & 0xffff0000U;
++	writel(val | 0x800, thm->base + R2P0_THM_DET_PERIOD);
++
++	val = readl(thm->base + R2P0_THM_MON_CTL);
++	writel(val | 0x9, thm->base + R2P0_THM_MON_CTL);
++
++	val = readl(thm->base + R2P0_THM_MON_PERIOD) & 0xffff0000U;
++	writel(val | 0x40, thm->base + R2P0_THM_MON_PERIOD);
++
++	val = readl(thm->base + R2P0_THM_CTL);
++	writel(val | R2P0_CTL_MON_EN, thm->base + R2P0_THM_CTL);
++
++	ret = readl_poll_timeout(thm->base + R2P0_THM_CTL, val,
++				 !(val & R2P0_CTL_SET_RDY), 2000, 100000);
++	if (ret)
++		dev_warn(dev, "SET_RDY busy timeout (ctl=0x%x)\n", val);
++
++	val = readl(thm->base + R2P0_THM_CTL);
++	writel(val | R2P0_CTL_SET_RDY, thm->base + R2P0_THM_CTL);
++	writel(0xffffffff, thm->base + R2P0_THM_INT_CLR);
++
++	val = readl(thm->base + R2P0_THM_CTL);
++	writel(val | R2P0_CTL_EN, thm->base + R2P0_THM_CTL);
++
++	msleep(80);
++	r38 = readl(thm->base + R2P0_THM_RAW_TEMP);
++	r3c = readl(thm->base + 0x3c);
++	r54 = readl(thm->base + 0x54);
++	r5c = readl(thm->base + 0x5c);
++
++	thm->tzd = devm_thermal_of_zone_register(dev, 0, thm, &sprd_r2p0_ops);
++	if (IS_ERR(thm->tzd))
++		return dev_err_probe(dev, PTR_ERR(thm->tzd), "thermal zone register failed\n");
++
++	dev_info(dev, "r2p0-thm ready (ctl=0x%x r38=0x%x r3c=0x%x r54=0x%x r5c=0x%x temp=%dmC)\n",
++		 readl(thm->base + R2P0_THM_CTL), r38, r3c, r54, r5c,
++		 clamp((int)(r38 & R2P0_THM_RAW_MASK) * (int)thm->cal_k - (int)thm->cal_b, -40000, 120000));
++	return 0;
++}
++
++static const struct of_device_id sprd_r2p0_of_match[] = {
++	{ .compatible = "sprd,r2p0-thm" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sprd_r2p0_of_match);
++
++static struct platform_driver sprd_r2p0_driver = {
++	.probe = sprd_r2p0_probe,
++	.driver = {
++		.name = "sprd-r2p0-thermal",
++		.of_match_table = sprd_r2p0_of_match,
++	},
++};
++module_platform_driver(sprd_r2p0_driver);
++
++MODULE_AUTHOR("Vitor (@vituxdxd)");
++MODULE_DESCRIPTION("Spreadtrum/Unisoc r2p0 thermal sensor driver (SC9832E)");
++MODULE_LICENSE("GPL");
+-- 
+2.43.0
+

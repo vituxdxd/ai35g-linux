@@ -1,0 +1,168 @@
+From d51f83205743bf37a6cc060bbaedb5d342c4c272 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:36:42 +0000
+Subject: [PATCH 20/23] ai35g: fix Marlin2 Wi-Fi TX dscr_rsvd (32 B), connect
+ IE order, and add_key layout
+
+Reverse-engineered directly from stock sprdwl_ng.ko:
+- sprdwl_send_data reserves priv->offset (32 B, from sprdwl_sipc_ops
+  max_head_len) plus 2 B data offset after the 8-byte wcn_data_hdr
+  (total 42 B ahead of Ethernet header, plen = 42 + skb->len)
+- sprdwl_event_connect carries req_ie first, then rsp_ie, then beacon
+- sprdwl_add_key puts seq at [9..16], cipher at [17], key_len at [18]
+- linearize skb in ndo_start_xmit and wake TX queue on connect
+
+Verified live on v105 (#100): WPA2-PSK 4-way handshake, DHCP IPv4,
+gateway/LAN/internet ping (0% loss), and HTTP over native wlan0.
+---
+ drivers/misc/ai35g_wifi.c | 67 ++++++++++++++++++++++-----------------
+ 1 file changed, 38 insertions(+), 29 deletions(-)
+
+diff --git a/drivers/misc/ai35g_wifi.c b/drivers/misc/ai35g_wifi.c
+index f7c8aca09..cd85a1155 100644
+--- a/drivers/misc/ai35g_wifi.c
++++ b/drivers/misc/ai35g_wifi.c
+@@ -62,6 +62,7 @@
+ #define WIFI_DATA_NORMAL	0x00
+ #define WIFI_DATA_MGMT		0x40
+ 
++#define WIFI_TX_DSCR_RSVD	32	/* sprdwl_sipc_ops max_head_len (priv->offset = 0x20) */
+ #define WIFI_TX_DATA_OFFSET	2
+ #define WIFI_CMD_TIMEOUT_MS	4000
+ #define WIFI_MAX_PKT_LEN	1984
+@@ -385,7 +386,7 @@ static void ai35g_wifi_handle_connect_evt(struct ai35g_wifi *w,
+ 	u8 status;
+ 	const u8 *bssid = NULL;
+ 	const u8 *req_ie = NULL, *rsp_ie = NULL;
+-	u16 bcn_len = 0, req_len = 0, rsp_len = 0;
++	u16 req_len = 0, rsp_len = 0;
+ 	u16 off;
+ 	bool ok;
+ 
+@@ -394,29 +395,30 @@ static void ai35g_wifi_handle_connect_evt(struct ai35g_wifi *w,
+ 	status = data[0];
+ 	ok = (status == 0 || status == 2);
+ 
++	/*
++	 * Stock sprdwl_event_connect -> sprdwl_report_connection wire order:
++	 * [0]=status [1..6]=bssid [7]=ch [8]=rssi
++	 * [9..10]=req_ie_len, req_ie[], rsp_ie_len, rsp_ie[], bcn_ie_len, bcn_ie[].
++	 */
+ 	if (ok && len >= 7) {
+ 		bssid = data + 1;
+ 		if (len >= 11) {
+ 			w->last_rssi = (s8)data[8];
+-			bcn_len = get_unaligned_le16(data + 9);
+-			off = 11 + bcn_len;
+-			if (off + 2 <= len) {
+-				req_len = get_unaligned_le16(data + off);
+-				off += 2;
+-				if (off + req_len <= len) {
+-					req_ie = data + off;
+-					off += req_len;
+-					if (off + 2 <= len) {
+-						rsp_len = get_unaligned_le16(data + off);
+-						off += 2;
+-						if (off + rsp_len <= len)
+-							rsp_ie = data + off;
+-						else
+-							rsp_len = 0;
+-					}
+-				} else {
+-					req_len = 0;
++			req_len = get_unaligned_le16(data + 9);
++			off = 11;
++			if (off + req_len <= len) {
++				req_ie = data + off;
++				off += req_len;
++				if (off + 2 <= len) {
++					rsp_len = get_unaligned_le16(data + off);
++					off += 2;
++					if (off + rsp_len <= len)
++						rsp_ie = data + off;
++					else
++						rsp_len = 0;
+ 				}
++			} else {
++				req_len = 0;
+ 			}
+ 		}
+ 	}
+@@ -431,12 +433,13 @@ static void ai35g_wifi_handle_connect_evt(struct ai35g_wifi *w,
+ 
+ 	if (ok) {
+ 		netif_carrier_on(w->ndev);
++		netif_wake_queue(w->ndev);
+ 		cfg80211_connect_result(w->ndev, bssid,
+ 					req_ie, req_len,
+ 					rsp_ie, rsp_len,
+ 					WLAN_STATUS_SUCCESS, GFP_KERNEL);
+-		dev_info(w->parent, "wifi connected to %pM (rssi=%d)\n",
+-			 bssid, (int)w->last_rssi);
++		dev_info(w->parent, "wifi connected to %pM (rssi=%d req_ie=%u rsp_ie=%u)\n",
++			 bssid, (int)w->last_rssi, req_len, rsp_len);
+ 	} else {
+ 		netif_carrier_off(w->ndev);
+ 		cfg80211_connect_result(w->ndev, bssid, NULL, 0, NULL, 0,
+@@ -679,11 +682,11 @@ static netdev_tx_t ai35g_wifi_ndo_xmit(struct sk_buff *skb, struct net_device *n
+ 	struct ai35g_wifi *w = *(struct ai35g_wifi **)netdev_priv(ndev);
+ 	struct ai35g_swcnblk_desc blk;
+ 	struct wcn_data_hdr dhdr;
+-	u16 total_len = sizeof(dhdr) + WIFI_TX_DATA_OFFSET + skb->len;
+-	u8 pad[WIFI_TX_DATA_OFFSET] = { 0 };
++	u16 hdr_pad = WIFI_TX_DSCR_RSVD + WIFI_TX_DATA_OFFSET;
++	u16 total_len = sizeof(dhdr) + hdr_pad + skb->len;
+ 
+ 	if (!w->connected || skb->len > 1580 ||
+-	    WCN_BLK_PREFIX + total_len > 1664) {
++	    WCN_BLK_PREFIX + total_len > 1664 || skb_linearize(skb)) {
+ 		ndev->stats.tx_dropped++;
+ 		dev_kfree_skb_any(skb);
+ 		return NETDEV_TX_OK;
+@@ -695,6 +698,11 @@ static netdev_tx_t ai35g_wifi_ndo_xmit(struct sk_buff *skb, struct net_device *n
+ 		return NETDEV_TX_OK;
+ 	}
+ 
++	/*
++	 * Stock sprdwl_send_data pushes (priv->offset=32) + sizeof(dhdr)=8 + offset=2
++	 * = 42 bytes ahead of the Ethernet frame, puts offset=2 in dhdr.id_off,
++	 * plen = 42 + skb->len, and copies at blk.virt + WCN_BLK_PREFIX (0x20).
++	 */
+ 	dhdr.common.type_mode = (WCN_TYPE_DATA & 0x7) | ((WCN_MODE_STA & 0x7) << 5);
+ 	dhdr.common.id_off = WIFI_DATA_NORMAL | WIFI_TX_DATA_OFFSET;
+ 	dhdr.common.plen = cpu_to_le16(total_len);
+@@ -702,8 +710,8 @@ static netdev_tx_t ai35g_wifi_ndo_xmit(struct sk_buff *skb, struct net_device *n
+ 
+ 	memset_io(blk.virt, 0, WCN_BLK_PREFIX);
+ 	memcpy_toio(blk.virt + WCN_BLK_PREFIX, &dhdr, sizeof(dhdr));
+-	memcpy_toio(blk.virt + WCN_BLK_PREFIX + sizeof(dhdr), pad, sizeof(pad));
+-	memcpy_toio(blk.virt + WCN_BLK_PREFIX + sizeof(dhdr) + WIFI_TX_DATA_OFFSET,
++	memset_io(blk.virt + WCN_BLK_PREFIX + sizeof(dhdr), 0, hdr_pad);
++	memcpy_toio(blk.virt + WCN_BLK_PREFIX + sizeof(dhdr) + hdr_pad,
+ 		    skb->data, skb->len);
+ 	blk.length = WCN_BLK_PREFIX + total_len;
+ 
+@@ -914,16 +922,17 @@ static int ai35g_wifi_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 	u8 buf[19 + 64];
+ 	u8 key_len = min_t(int, params->key_len, 64);
+ 
++	/* Stock sprdwl_add_key layout: [0]=3 [1]=idx [2]=pairwise [3..8]=mac [9..16]=seq [17]=cipher [18]=key_len [19..]=key */
+ 	memset(buf, 0, sizeof(buf));
+ 	buf[0] = WIFI_KEY_ADD;
+ 	buf[1] = key_index;
+ 	buf[2] = (type == NL80211_KEYTYPE_PAIRWISE) ? 1 : 0;
+ 	if (mac_addr)
+ 		memcpy(&buf[3], mac_addr, ETH_ALEN);
+-	buf[9] = key_len;
+ 	if (params->seq && params->seq_len > 0)
+-		memcpy(&buf[10], params->seq, min_t(int, params->seq_len, 8));
+-	buf[18] = ai35g_map_cipher(params->cipher);
++		memcpy(&buf[9], params->seq, min_t(int, params->seq_len, 8));
++	buf[17] = ai35g_map_cipher(params->cipher);
++	buf[18] = key_len;
+ 	if (params->key && key_len > 0)
+ 		memcpy(&buf[19], params->key, key_len);
+ 
+-- 
+2.43.0
+

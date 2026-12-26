@@ -1,0 +1,15 @@
+[Unit]
+Description=Extract UNISOC WCN/GNSS firmware from local eMMC on first boot
+After=local-fs.target
+Before=ai35g-wcn-init.service
+ConditionPathExists=|!/lib/firmware/wcnmodem.bin
+ConditionPathExists=|!/lib/firmware/gpsgl.bin
+ConditionPathExists=|!/lib/firmware/gpsbd.bin
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ai35g-extract-fw.sh
+
+[Install]
+WantedBy=multi-user.target

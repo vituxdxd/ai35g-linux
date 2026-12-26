@@ -1,0 +1,517 @@
+From 822b9aea641b05e9bc97f1b40cd514a6d1f2ce52 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:02:22 +0000
+Subject: [PATCH 14/23] iio: ai35g: add SC7A22 (+hardware step counter) and
+ AF6837 drivers
+
+---
+ drivers/iio/accel/Kconfig               |   6 +
+ drivers/iio/accel/Makefile              |   2 +
+ drivers/iio/accel/ai35g_sc7a22.c        | 283 ++++++++++++++++++++++++
+ drivers/iio/magnetometer/Kconfig        |   6 +
+ drivers/iio/magnetometer/Makefile       |   2 +
+ drivers/iio/magnetometer/ai35g_af6837.c | 152 +++++++++++++
+ 6 files changed, 451 insertions(+)
+ create mode 100644 drivers/iio/accel/ai35g_sc7a22.c
+ create mode 100644 drivers/iio/magnetometer/ai35g_af6837.c
+
+diff --git a/drivers/iio/accel/Kconfig b/drivers/iio/accel/Kconfig
+index c6fce69ac..c913b5c8f 100644
+--- a/drivers/iio/accel/Kconfig
++++ b/drivers/iio/accel/Kconfig
+@@ -710,4 +710,10 @@ config STK8BA50
+ 	  Choosing M will build the driver as a module. If so, the module
+ 	  will be called stk8ba50.
+ 
++config AI35G_SC7A22
++	tristate "Silan SC7A22 3-Axis Accelerometer Driver (ai35g)"
++	depends on I2C
++	help
++	  IIO driver for Silan SC7A22 accelerometer on ai35g (i2c-2 @ 0x18).
++
+ endmenu
+diff --git a/drivers/iio/accel/Makefile b/drivers/iio/accel/Makefile
+index fa440a859..a9e66e5e2 100644
+--- a/drivers/iio/accel/Makefile
++++ b/drivers/iio/accel/Makefile
+@@ -88,3 +88,5 @@ st_accel-$(CONFIG_IIO_BUFFER) += st_accel_buffer.o
+ 
+ obj-$(CONFIG_IIO_ST_ACCEL_I2C_3AXIS) += st_accel_i2c.o
+ obj-$(CONFIG_IIO_ST_ACCEL_SPI_3AXIS) += st_accel_spi.o
++
++obj-$(CONFIG_AI35G_SC7A22) += ai35g_sc7a22.o
+diff --git a/drivers/iio/accel/ai35g_sc7a22.c b/drivers/iio/accel/ai35g_sc7a22.c
+new file mode 100644
+index 000000000..566600747
+--- /dev/null
++++ b/drivers/iio/accel/ai35g_sc7a22.c
+@@ -0,0 +1,283 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Silan SC7A22 3-Axis Accelerometer + Hardware Step Counter IIO driver
++ * (Microwear ULTRA Ai 3 5G)
++ *
++ * Verified live on i2c-2 @ 0x18: WHO_AM_I (0x0f) = 0x13, 12-bit +/-2g
++ * high-resolution mode (CTRL1=0x37 25 Hz, CTRL4=0x88 BDU+HR) gives
++ * ~1024 LSB/g (0.009577 m/s^2 per LSB).
++ *
++ * Hardware step counter (chip id 0x13, extracted from factory kernel):
++ *   init:  0x10=0x05 (EN|RST), 0x11=0x20, 0x18=0xbc, 0x19=0x1b, 0x1a=0x52
++ *   read:  3-byte LE count at 0x15..0x17 (auto-inc 0x95)
++ *   reset: old=rd(0x10); wr(0x10, 0x04); wr(0x10, old)
++ */
++
++#include <linux/i2c.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/sysfs.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++
++#define SC7A22_REG_WHO_AM_I	0x0f
++#define SC7A22_CHIP_ID		0x13
++#define SC7A22_REG_STEP_CTRL	0x10
++#define SC7A22_REG_STEP_CFG1	0x11
++#define SC7A22_REG_STEP_L	0x15
++#define SC7A22_REG_STEP_CFG2	0x18
++#define SC7A22_REG_STEP_CFG3	0x19
++#define SC7A22_REG_STEP_CFG4	0x1a
++#define SC7A22_REG_CTRL1	0x20
++#define SC7A22_REG_CTRL4	0x23
++#define SC7A22_REG_OUT_XL	0x28
++#define SC7A22_AUTO_INC		0x80
++
++/* Low-power 25 Hz XYZ (~12 uA) + BDU + HR +/-2g */
++#define SC7A22_CTRL1_25HZ	0x37
++#define SC7A22_CTRL4_HR_2G	0x88
++
++struct sc7a22_data {
++	struct i2c_client *client;
++	struct mutex lock;
++	bool has_steps;
++};
++
++static int sc7a22_read_block(struct sc7a22_data *data, u8 reg, u8 *buf, u16 len)
++{
++	u8 cmd = reg | SC7A22_AUTO_INC;
++	struct i2c_msg msgs[2] = {
++		{ .addr = data->client->addr, .flags = 0, .len = 1, .buf = &cmd },
++		{ .addr = data->client->addr, .flags = I2C_M_RD, .len = len, .buf = buf },
++	};
++	int ret;
++
++	ret = i2c_transfer(data->client->adapter, msgs, 2);
++	return ret == 2 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int sc7a22_read_axes(struct sc7a22_data *data, int axis, int *val)
++{
++	u8 buf[2];
++	int ret;
++
++	guard(mutex)(&data->lock);
++	ret = sc7a22_read_block(data, SC7A22_REG_OUT_XL + axis * 2, buf, 2);
++	if (ret)
++		return ret;
++
++	/* 12-bit left-justified signed two's complement */
++	*val = (s16)(buf[0] | (buf[1] << 8)) >> 4;
++	return IIO_VAL_INT;
++}
++
++static int sc7a22_step_init(struct sc7a22_data *data)
++{
++	static const struct { u8 reg, val; } seq[] = {
++		{ SC7A22_REG_STEP_CTRL, 0x05 },
++		{ SC7A22_REG_STEP_CFG1, 0x20 },
++		{ SC7A22_REG_STEP_CFG2, 0xbc },
++		{ SC7A22_REG_STEP_CFG3, 0x1b },
++		{ SC7A22_REG_STEP_CFG4, 0x52 },
++	};
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(seq); i++) {
++		ret = i2c_smbus_write_byte_data(data->client, seq[i].reg, seq[i].val);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static ssize_t in_steps_input_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct sc7a22_data *data = iio_priv(indio_dev);
++	u8 raw[3];
++	u32 steps;
++	int ret;
++
++	if (!data->has_steps)
++		return -ENODEV;
++
++	guard(mutex)(&data->lock);
++	ret = sc7a22_read_block(data, SC7A22_REG_STEP_L, raw, 3);
++	if (ret)
++		return ret;
++
++	steps = raw[0] | ((u32)raw[1] << 8) | ((u32)raw[2] << 16);
++	return sysfs_emit(buf, "%u\n", steps);
++}
++
++static ssize_t in_steps_reset_store(struct device *dev,
++				    struct device_attribute *attr,
++				    const char *buf, size_t len)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct sc7a22_data *data = iio_priv(indio_dev);
++	bool val;
++	int old, ret;
++
++	if (!data->has_steps)
++		return -ENODEV;
++
++	ret = kstrtobool(buf, &val);
++	if (ret)
++		return ret;
++	if (!val)
++		return len;
++
++	guard(mutex)(&data->lock);
++	old = i2c_smbus_read_byte_data(data->client, SC7A22_REG_STEP_CTRL);
++	if (old < 0)
++		return old;
++	ret = i2c_smbus_write_byte_data(data->client, SC7A22_REG_STEP_CTRL, 0x04);
++	if (ret)
++		return ret;
++	ret = i2c_smbus_write_byte_data(data->client, SC7A22_REG_STEP_CTRL, old);
++	if (ret)
++		return ret;
++	return len;
++}
++
++static IIO_DEVICE_ATTR_RO(in_steps_input, 0);
++static IIO_DEVICE_ATTR_WO(in_steps_reset, 0);
++
++static struct attribute *sc7a22_attrs[] = {
++	&iio_dev_attr_in_steps_input.dev_attr.attr,
++	&iio_dev_attr_in_steps_reset.dev_attr.attr,
++	NULL,
++};
++
++static const struct attribute_group sc7a22_attr_group = {
++	.attrs = sc7a22_attrs,
++};
++
++static int sc7a22_read_raw(struct iio_dev *indio_dev,
++			   struct iio_chan_spec const *chan,
++			   int *val, int *val2, long mask)
++{
++	struct sc7a22_data *data = iio_priv(indio_dev);
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		return sc7a22_read_axes(data, chan->scan_index, val);
++	case IIO_CHAN_INFO_SCALE:
++		/* 9.80665 / 1024 = 0.0095768 m/s^2 per LSB */
++		*val = 0;
++		*val2 = 9577;
++		return IIO_VAL_INT_PLUS_MICRO;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		*val = 25;
++		return IIO_VAL_INT;
++	default:
++		return -EINVAL;
++	}
++}
++
++#define SC7A22_CHANNEL(_axis, _idx) {					\
++	.type = IIO_ACCEL,						\
++	.modified = 1,							\
++	.channel2 = IIO_MOD_##_axis,					\
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),			\
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |		\
++				    BIT(IIO_CHAN_INFO_SAMP_FREQ),	\
++	.scan_index = _idx,						\
++}
++
++static const struct iio_chan_spec sc7a22_channels[] = {
++	SC7A22_CHANNEL(X, 0),
++	SC7A22_CHANNEL(Y, 1),
++	SC7A22_CHANNEL(Z, 2),
++};
++
++static const struct iio_info sc7a22_info = {
++	.read_raw = sc7a22_read_raw,
++	.attrs = &sc7a22_attr_group,
++};
++
++static int sc7a22_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct iio_dev *indio_dev;
++	struct sc7a22_data *data;
++	int cid, ret;
++
++	cid = i2c_smbus_read_byte_data(client, SC7A22_REG_WHO_AM_I);
++	if (cid < 0)
++		return dev_err_probe(dev, cid, "failed to read WHO_AM_I\n");
++	if (cid != SC7A22_CHIP_ID)
++		dev_warn(dev, "unexpected WHO_AM_I=0x%02x (expect 0x%02x)\n",
++			 cid, SC7A22_CHIP_ID);
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*data));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	data = iio_priv(indio_dev);
++	data->client = client;
++	mutex_init(&data->lock);
++	i2c_set_clientdata(client, indio_dev);
++
++	ret = i2c_smbus_write_byte_data(client, SC7A22_REG_CTRL4, SC7A22_CTRL4_HR_2G);
++	if (ret)
++		return ret;
++	ret = i2c_smbus_write_byte_data(client, SC7A22_REG_CTRL1, SC7A22_CTRL1_25HZ);
++	if (ret)
++		return ret;
++
++	if (cid == SC7A22_CHIP_ID) {
++		ret = sc7a22_step_init(data);
++		if (ret)
++			dev_warn(dev, "step counter init failed: %d\n", ret);
++		else
++			data->has_steps = true;
++	}
++
++	indio_dev->name = "sc7a22";
++	indio_dev->info = &sc7a22_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = sc7a22_channels;
++	indio_dev->num_channels = ARRAY_SIZE(sc7a22_channels);
++
++	ret = devm_iio_device_register(dev, indio_dev);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "SC7A22 accelerometer ready (id=0x%02x, 25 Hz +/-2g, steps=%s)\n",
++		 cid, data->has_steps ? "on" : "off");
++	return 0;
++}
++
++static void sc7a22_remove(struct i2c_client *client)
++{
++	i2c_smbus_write_byte_data(client, SC7A22_REG_CTRL1, 0x00);
++}
++
++static const struct of_device_id sc7a22_of_match[] = {
++	{ .compatible = "sprd,sc7a22" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sc7a22_of_match);
++
++static const struct i2c_device_id sc7a22_id[] = {
++	{ "sc7a22", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, sc7a22_id);
++
++static struct i2c_driver sc7a22_driver = {
++	.driver = {
++		.name = "ai35g-sc7a22",
++		.of_match_table = sc7a22_of_match,
++	},
++	.probe = sc7a22_probe,
++	.remove = sc7a22_remove,
++	.id_table = sc7a22_id,
++};
++module_i2c_driver(sc7a22_driver);
++
++MODULE_AUTHOR("Vitor (@vituxdxd)");
++MODULE_DESCRIPTION("Silan SC7A22 accelerometer and step counter IIO driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/magnetometer/Kconfig b/drivers/iio/magnetometer/Kconfig
+index d359003b2..1480669f4 100644
+--- a/drivers/iio/magnetometer/Kconfig
++++ b/drivers/iio/magnetometer/Kconfig
+@@ -331,4 +331,10 @@ config YAMAHA_YAS530
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called yamaha-yas.
+ 
++config AI35G_AF6837
++	tristate "Voltafield AF6837 3-Axis Magnetometer Driver (ai35g)"
++	depends on I2C
++	help
++	  IIO driver for Voltafield AF6837 magnetometer on ai35g (i2c-2 @ 0x0c).
++
+ endmenu
+diff --git a/drivers/iio/magnetometer/Makefile b/drivers/iio/magnetometer/Makefile
+index 8f2205975..593fe6a1a 100644
+--- a/drivers/iio/magnetometer/Makefile
++++ b/drivers/iio/magnetometer/Makefile
+@@ -43,3 +43,5 @@ obj-$(CONFIG_SI7210)			+= si7210.o
+ obj-$(CONFIG_TI_TMAG5273)		+= tmag5273.o
+ 
+ obj-$(CONFIG_YAMAHA_YAS530)		+= yamaha-yas530.o
++
++obj-$(CONFIG_AI35G_AF6837) += ai35g_af6837.o
+diff --git a/drivers/iio/magnetometer/ai35g_af6837.c b/drivers/iio/magnetometer/ai35g_af6837.c
+new file mode 100644
+index 000000000..1b4faba25
+--- /dev/null
++++ b/drivers/iio/magnetometer/ai35g_af6837.c
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Voltafield AF6837 3-Axis Magnetometer IIO driver (Microwear ULTRA Ai 3 5G)
++ *
++ * Verified live on i2c-2 @ 0x0c (reg 0x00 = 0x6c, single-shot via 0x0a = 0x01,
++ * 6-byte LE XYZ output at 0x03..0x08). Zero continuous idle draw.
++ */
++
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/sysfs.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++
++#define AF6837_REG_ID		0x00
++#define AF6837_REG_DATA_XL	0x03
++#define AF6837_REG_MODE		0x0a
++#define AF6837_MODE_SINGLE	0x01
++#define AF6837_MODE_RESET	0x09
++
++struct af6837_data {
++	struct i2c_client *client;
++	struct mutex lock;
++};
++
++static int af6837_read_axis(struct af6837_data *data, int axis, int *val)
++{
++	u8 reg = AF6837_REG_DATA_XL;
++	u8 raw[6];
++	struct i2c_msg msgs[2] = {
++		{ .addr = data->client->addr, .flags = 0, .len = 1, .buf = &reg },
++		{ .addr = data->client->addr, .flags = I2C_M_RD, .len = 6, .buf = raw },
++	};
++	int ret;
++
++	guard(mutex)(&data->lock);
++	ret = i2c_smbus_write_byte_data(data->client, AF6837_REG_MODE,
++					AF6837_MODE_SINGLE);
++	if (ret)
++		return ret;
++
++	usleep_range(6000, 9000);
++
++	ret = i2c_transfer(data->client->adapter, msgs, 2);
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++
++	*val = (s16)(raw[axis * 2] | (raw[axis * 2 + 1] << 8));
++	return IIO_VAL_INT;
++}
++
++static int af6837_read_raw(struct iio_dev *indio_dev,
++			   struct iio_chan_spec const *chan,
++			   int *val, int *val2, long mask)
++{
++	struct af6837_data *data = iio_priv(indio_dev);
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		return af6837_read_axis(data, chan->scan_index, val);
++	case IIO_CHAN_INFO_SCALE:
++		/* Voltafield AF6837: 10 LSB/uT = 0.1 uT/LSB = 0.001 Gauss/LSB */
++		*val = 0;
++		*val2 = 1000;
++		return IIO_VAL_INT_PLUS_MICRO;
++	default:
++		return -EINVAL;
++	}
++}
++
++#define AF6837_CHANNEL(_axis, _idx) {				\
++	.type = IIO_MAGN,					\
++	.modified = 1,						\
++	.channel2 = IIO_MOD_##_axis,				\
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),		\
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE),	\
++	.scan_index = _idx,					\
++}
++
++static const struct iio_chan_spec af6837_channels[] = {
++	AF6837_CHANNEL(X, 0),
++	AF6837_CHANNEL(Y, 1),
++	AF6837_CHANNEL(Z, 2),
++};
++
++static const struct iio_info af6837_info = {
++	.read_raw = af6837_read_raw,
++};
++
++static int af6837_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct iio_dev *indio_dev;
++	struct af6837_data *data;
++	int cid, ret;
++
++	cid = i2c_smbus_read_byte_data(client, AF6837_REG_ID);
++	if (cid < 0)
++		return dev_err_probe(dev, cid, "failed to read chip id\n");
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*data));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	data = iio_priv(indio_dev);
++	data->client = client;
++	mutex_init(&data->lock);
++	i2c_set_clientdata(client, indio_dev);
++
++	/* Soft init/reset */
++	i2c_smbus_write_byte_data(client, AF6837_REG_MODE, AF6837_MODE_RESET);
++	usleep_range(1000, 2000);
++
++	indio_dev->name = "af6837";
++	indio_dev->info = &af6837_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = af6837_channels;
++	indio_dev->num_channels = ARRAY_SIZE(af6837_channels);
++
++	ret = devm_iio_device_register(dev, indio_dev);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "AF6837 magnetometer ready (id=0x%02x, single-shot)\n", cid);
++	return 0;
++}
++
++static const struct of_device_id af6837_of_match[] = {
++	{ .compatible = "compass,af6837" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, af6837_of_match);
++
++static const struct i2c_device_id af6837_id[] = {
++	{ "af6837", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, af6837_id);
++
++static struct i2c_driver af6837_driver = {
++	.driver = {
++		.name = "ai35g-af6837",
++		.of_match_table = af6837_of_match,
++	},
++	.probe = af6837_probe,
++	.id_table = af6837_id,
++};
++module_i2c_driver(af6837_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Voltafield AF6837 3-Axis Magnetometer IIO Driver (ai35g)");
+-- 
+2.43.0
+

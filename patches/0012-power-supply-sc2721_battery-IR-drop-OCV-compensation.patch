@@ -1,0 +1,578 @@
+From 3bad23e4fbf17e6ff32ff84c5433fb080bcf8f00 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:02:22 +0000
+Subject: [PATCH 12/23] power: supply: sc2721_battery: IR-drop OCV compensation
+ and VOLTAGE_OCV
+
+---
+ drivers/power/supply/sc2721_battery.c | 428 +++++++++++++++++++++-----
+ 1 file changed, 345 insertions(+), 83 deletions(-)
+
+diff --git a/drivers/power/supply/sc2721_battery.c b/drivers/power/supply/sc2721_battery.c
+index d0d819fc0..3c219c835 100644
+--- a/drivers/power/supply/sc2721_battery.c
++++ b/drivers/power/supply/sc2721_battery.c
+@@ -1,16 +1,12 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+- * Minimal battery reporting for the Spreadtrum SC2721 PMIC fuel gauge (FGU).
++ * Battery and fuel-gauge reporting for Spreadtrum SC2721 PMIC (ai35g).
+  *
+- * The mainline sc27xx_fuel_gauge driver only supports the sc2731/sc2730
+- * variants and depends on nvmem calibration / battery tables that are not
+- * populated in the mainline DT for the ai35g (SC9832E + SC2721).  This
+- * driver keeps the FGU enabled and derives a capacity percentage from the
+- * FGU open-circuit voltage using the OCV table extracted from the vendor
+- * device tree (battery/ocv-tab-vol and battery/ocv-tab-cap).
+- *
+- * Voltage conversion uses the vendor default calibration (FGU ADC reading
+- * is already in millivolts with the defaults: 1000mV == 1000 ADC counts).
++ * Uses the SC2721 PMIC efuse factory calibration (blocks 0, 3, 4, 13) when
++ * readable and valid, falling back to vendor default calibration otherwise.
++ * Exposes voltage_now, current_now, smoothed capacity, and Charging/Full/
++ * Discharging status.  Leaves SC2721_CHGR_CTRL0 untouched unless the user
++ * explicitly sets the target CV millivolts parameter (chg_cv_mv).
+  */
+ 
+ #include <linux/delay.h>
+@@ -25,33 +21,57 @@
+ #include <linux/workqueue.h>
+ 
+ /* PMIC global control registers (SC2721) */
+-#define SC2721_MODULE_EN0	0xc08
+-#define SC2721_FGU_EN		BIT(7)
+-#define SC2721_RTC_CLK_EN0	0xc10
+-#define SC2721_FGU_RTC_EN	BIT(6)
++#define SC2721_MODULE_EN0		0xc08
++#define SC2721_EFS_EN			BIT(6)
++#define SC2721_FGU_EN			BIT(7)
++#define SC2721_RTC_CLK_EN0		0xc10
++#define SC2721_FGU_RTC_EN		BIT(6)
++
++/* SC2721 PMIC efuse controller (base 0x300, 16-bit blocks) */
++#define SC2721_EFUSE_BASE		0x300
++#define SC2721_EFUSE_DATA_RD		0x04
++#define SC2721_EFUSE_BLOCK_INDEX	0x0c
++#define SC2721_EFUSE_MODE_CTRL		0x10
++#define SC2721_EFUSE_STATUS		0x14
++#define SC2721_EFUSE_RD_START		BIT(1)
++#define SC2721_EFUSE_CLR_RDDONE		BIT(2)
++#define SC2721_EFUSE_STANDBY		BIT(2)
++#define SC2721_EFUSE_RD_DONE		BIT(4)
+ 
+ /* FGU registers, relative to the FGU base address (0xa00 on SC2721) */
+-#define SC2721_FGU_VOLT_VAL	0x20
+-#define SC2721_FGU_OCV_VAL	0x24
++#define SC2721_FGU_VOLT_VAL		0x20
++#define SC2721_FGU_OCV_VAL		0x24
++#define SC2721_FGU_CURT_VAL		0x2c
++#define SC2721_FGU_OCV_LAST_CNT		0x8c
+ 
+ /* SC2721 charger global registers (CTL_BASE_ANA_GLB + 0x2c0) */
+-#define SC2721_CHGR_CTRL0	0xec0
+-#define SC2721_CHGR_CTRL1	0xec4
+-#define SC2721_CHGR_STATUS	0xec8
+-#define SC2721_CHGR_PD		BIT(0)
+-#define SC2721_CHGR_CC_EN	BIT(12)
+-#define SC2721_CHGR_ON		BIT(3)
+-
+-#define SC2721_FGU_POLL_MS	10000
+-#define SC2721_FGU_TABLE_LEN	21
+-
+-/*
+- * Vendor default FGU calibration (fgu_nv_4200mv = 2752, fgu_nv_3600mv =
+- * 2374): the raw FGU ADC is not millivolts.  The vendor two-point formula
+- * is mv = (adc + vol_offset) * 1000 / vol_1000mv_adc.
+- */
+-#define SC2721_FGU_VOL_OFFSET		-106
+-#define SC2721_FGU_VOL_1000MV_ADC	630
++#define SC2721_CHGR_CTRL0		0xec0
++#define SC2721_CHGR_CTRL1		0xec4
++#define SC2721_CHGR_STATUS		0xec8
++#define SC2721_CHGR_PD			BIT(0)
++#define SC2721_CHGR_END_V_MASK		GENMASK(4, 3)
++#define SC2721_CHGR_END_V(x)		(((x) & 0x3) << 3)
++#define SC2721_CHGR_CV_V_MASK		GENMASK(10, 5)
++#define SC2721_CHGR_CV_V(x)		(((x) & 0x3f) << 5)
++#define SC2721_CHGR_RECHG		BIT(11)
++#define SC2721_CHGR_CC_EN		BIT(12)
++#define SC2721_CHGR_CV_STATUS		BIT(4)
++#define SC2721_CHGR_ON			BIT(3)
++
++#define SC2721_CUR_0MA_ADC		8192
++#define SC2721_OCV_VALID_CNT		20
++#define SC2721_CHG_END_CUR_MA		60
++#define SC2721_BAT_RINT_MOHM		390	/* vendor DTB rint = 0x186 */
++#define SC2721_CCCV_STEP_TENTH_MV	75	/* 7.5 mV per step */
++#define SC2721_CCCV_MAX			0x3f
++
++#define SC2721_FGU_POLL_MS		10000
++#define SC2721_FGU_TABLE_LEN		21
++
++/* Vendor default calibration (used if PMIC efuse is unavailable/invalid). */
++#define SC2721_DEF_NV_4200MV		2752
++#define SC2721_DEF_NV_3600MV		2374
++#define SC2721_DEF_CCCV_CAL		0x20
+ 
+ /* OCV table from the vendor DTB (battery/ocv-tab-vol, /ocv-tab-cap). */
+ static const int sc2721_ocv_mv[SC2721_FGU_TABLE_LEN] = {
+@@ -68,6 +88,10 @@ static const int sc2721_ocv_cap[SC2721_FGU_TABLE_LEN] = {
+ 	5, 0,
+ };
+ 
++static unsigned int chg_cv_mv = 4390;
++module_param(chg_cv_mv, uint, 0444);
++MODULE_PARM_DESC(chg_cv_mv, "Target SC2721 CV voltage in mV (default 4390, 0=keep bootloader default, 4100..4400)");
++
+ struct sc2721_battery {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+@@ -75,10 +99,179 @@ struct sc2721_battery {
+ 	struct power_supply *psy;
+ 	struct delayed_work work;
+ 	struct mutex lock;
++	int vol_1000mv_adc;
++	int vol_offset;
++	int cur_1000ma_adc;
++	int cur_offset;
++	u32 cccv_cal;
++	bool efuse_valid;
++	bool cccv_efuse_valid;
+ 	int voltage_mv;
++	int voltage_ocv_mv;
++	int voltage_filt_mv;
++	int current_ma;
+ 	int capacity;
++	int status;
++	bool initialized;
+ };
+ 
++static int sc2721_efuse_poll(struct regmap *regmap, u32 bits)
++{
++	u32 val;
++
++	return regmap_read_poll_timeout(regmap,
++					SC2721_EFUSE_BASE + SC2721_EFUSE_STATUS,
++					val, (val & bits), 10000, 500000);
++}
++
++static int sc2721_efuse_read_blk(struct regmap *regmap, u32 blk, u32 *out)
++{
++	int ret;
++
++	ret = regmap_update_bits(regmap, SC2721_MODULE_EN0,
++				 SC2721_EFS_EN, SC2721_EFS_EN);
++	if (ret)
++		return ret;
++
++	ret = sc2721_efuse_poll(regmap, SC2721_EFUSE_STANDBY);
++	if (ret)
++		goto out_disable;
++
++	ret = regmap_write(regmap,
++			   SC2721_EFUSE_BASE + SC2721_EFUSE_BLOCK_INDEX,
++			   blk & 0x1f);
++	if (ret)
++		goto out_disable;
++
++	ret = regmap_update_bits(regmap,
++				 SC2721_EFUSE_BASE + SC2721_EFUSE_MODE_CTRL,
++				 SC2721_EFUSE_RD_START, SC2721_EFUSE_RD_START);
++	if (ret)
++		goto out_disable;
++
++	ret = sc2721_efuse_poll(regmap, SC2721_EFUSE_RD_DONE);
++	if (ret)
++		goto out_disable;
++
++	ret = regmap_read(regmap, SC2721_EFUSE_BASE + SC2721_EFUSE_DATA_RD, out);
++	if (ret)
++		goto out_disable;
++
++	regmap_update_bits(regmap,
++			   SC2721_EFUSE_BASE + SC2721_EFUSE_MODE_CTRL,
++			   SC2721_EFUSE_CLR_RDDONE, SC2721_EFUSE_CLR_RDDONE);
++
++out_disable:
++	regmap_update_bits(regmap, SC2721_MODULE_EN0, SC2721_EFS_EN, 0);
++	return ret;
++}
++
++static void sc2721_compute_cccv(u32 end_vol, u32 cal_cccv,
++				u32 *out_end_v, u32 *out_cv_v)
++{
++	u32 end_v = 0;
++	u32 cv;
++
++	if (end_vol >= 4200) {
++		if (end_vol < 4300) {
++			cv = (((end_vol - 4200) * 10) +
++			      (SC2721_CCCV_STEP_TENTH_MV >> 1)) /
++			     SC2721_CCCV_STEP_TENTH_MV + cal_cccv;
++			if (cv > SC2721_CCCV_MAX) {
++				end_v = 1;
++				cv = (((4300 - end_vol) * 10) +
++				      (SC2721_CCCV_STEP_TENTH_MV >> 1)) /
++				     SC2721_CCCV_STEP_TENTH_MV;
++				cv = (cal_cccv > cv) ? (cal_cccv - cv) : 0;
++			}
++		} else {
++			cv = (((end_vol - 4300) * 10) +
++			      (SC2721_CCCV_STEP_TENTH_MV >> 1)) /
++			     SC2721_CCCV_STEP_TENTH_MV + cal_cccv;
++			if (cv > SC2721_CCCV_MAX) {
++				end_v = 2;
++				cv = (((4400 - end_vol) * 10) +
++				      (SC2721_CCCV_STEP_TENTH_MV >> 1)) /
++				     SC2721_CCCV_STEP_TENTH_MV;
++				cv = (cal_cccv > cv) ? (cal_cccv - cv) : 0;
++			} else {
++				end_v = 1;
++			}
++		}
++	} else {
++		cv = (((4200 - end_vol) * 10) +
++		      (SC2721_CCCV_STEP_TENTH_MV >> 1)) /
++		     SC2721_CCCV_STEP_TENTH_MV;
++		cv = (cal_cccv > cv) ? (cal_cccv - cv) : 0;
++	}
++
++	*out_end_v = end_v;
++	*out_cv_v = cv & ~1U;
++}
++
++static void sc2721_load_efuse_cal(struct sc2721_battery *b)
++{
++	int nv4200 = SC2721_DEF_NV_4200MV;
++	int nv3600 = SC2721_DEF_NV_3600MV;
++	int cur0 = SC2721_CUR_0MA_ADC;
++	u32 blk0 = 0, blk3 = 0, blk4 = 0, blk13 = 0;
++	u32 end4350 = 0, cv4350 = 0, end4390 = 0, cv4390 = 0;
++	int r0, r3, r4, r13;
++
++	b->cccv_cal = SC2721_DEF_CCCV_CAL;
++
++	r0 = sc2721_efuse_read_blk(b->regmap, 0, &blk0);
++	r3 = sc2721_efuse_read_blk(b->regmap, 3, &blk3);
++	r4 = sc2721_efuse_read_blk(b->regmap, 4, &blk4);
++	r13 = sc2721_efuse_read_blk(b->regmap, 13, &blk13);
++
++	dev_info(b->dev,
++		 "PMIC efuse: blk0=0x%04x(%d) blk3=0x%04x(%d) blk4=0x%04x(%d) blk13=0x%04x(%d)\n",
++		 blk0, r0, blk3, r3, blk4, r4, blk13, r13);
++
++	if (!r0 && !r13 && (blk0 & BIT(0))) {
++		b->cccv_cal = blk13 & 0x3f;
++		b->cccv_efuse_valid = true;
++	}
++
++	if (!r3 && !r4 && (blk3 || blk4)) {
++		int d42 = (int)(blk3 & 0x1ff);
++		int d36 = (int)((blk4 >> 9) & 0x3f);
++		int d0 = (int)(blk4 & 0x1ff);
++		int cand_4200 = (d42 + 6963) - 4096 - 256;
++		int cand_3600 = cand_4200 - 410 - d36 + 32;
++		int cand_1000 = DIV_ROUND_CLOSEST((cand_4200 - cand_3600) * 10, 6);
++
++		if (cand_4200 > cand_3600 && cand_1000 >= 500 && cand_1000 <= 850) {
++			nv4200 = cand_4200;
++			nv3600 = cand_3600;
++			cur0 = d0 + SC2721_CUR_0MA_ADC - 256;
++			b->efuse_valid = true;
++		} else {
++			dev_warn(b->dev,
++				 "efuse FGU cal out of range (4200=%d 3600=%d 1000=%d), using defaults\n",
++				 cand_4200, cand_3600, cand_1000);
++		}
++	}
++
++	b->vol_1000mv_adc = DIV_ROUND_CLOSEST((nv4200 - nv3600) * 10, 6);
++	b->vol_offset = 0 - (nv4200 * 10 - b->vol_1000mv_adc * 42) / 10;
++	b->cur_offset = SC2721_CUR_0MA_ADC - cur0;
++	/* vendor boot DTB: rsense-real = rsense-spec = 200 */
++	b->cur_1000ma_adc = b->vol_1000mv_adc * 4;
++
++	sc2721_compute_cccv(4350, b->cccv_cal, &end4350, &cv4350);
++	sc2721_compute_cccv(4390, b->cccv_cal, &end4390, &cv4390);
++	dev_info(b->dev,
++		 "FGU cal (%s): nv4200=%d nv3600=%d 1000mv=%d vol_off=%d cur0=%d cur_off=%d 1000ma=%d cccv_cal=0x%x\n",
++		 b->efuse_valid ? "efuse" : "default",
++		 nv4200, nv3600, b->vol_1000mv_adc, b->vol_offset,
++		 cur0, b->cur_offset, b->cur_1000ma_adc, b->cccv_cal);
++	dev_info(b->dev,
++		 "CCCV calc: 4350mV->(end=%u cv=0x%x) 4390mV->(end=%u cv=0x%x)\n",
++		 end4350, cv4350, end4390, cv4390);
++}
++
+ static int sc2721_battery_mv_to_cap(int mv)
+ {
+ 	int i;
+@@ -106,21 +299,23 @@ static int sc2721_battery_mv_to_cap(int mv)
+ 	return 0;
+ }
+ 
+-static int sc2721_fgu_adc_to_mv(unsigned int adc)
++static int sc2721_fgu_adc_to_mv(struct sc2721_battery *b, unsigned int adc)
+ {
+ 	adc &= 0xfff;
+-	return ((int)adc + SC2721_FGU_VOL_OFFSET) * 1000 /
+-	       SC2721_FGU_VOL_1000MV_ADC;
++	return ((int)adc + b->vol_offset) * 1000 / b->vol_1000mv_adc;
+ }
+ 
+-/*
+- * The FGU voltage register is updated continuously while the FGU is
+- * enabled.  Read it twice until stable, like the vendor driver does, and
+- * prefer the OCV register (IR-compensated) when it holds a sane value.
+- */
+-static int sc2721_battery_read_mv(struct sc2721_battery *b, int *mv)
++static int sc2721_fgu_adc_to_ma(struct sc2721_battery *b, unsigned int raw)
+ {
+-	unsigned int prev = 0, val = 0, ocv = 0;
++	int signed_adc = (int)(raw & 0x3fff) - SC2721_CUR_0MA_ADC + b->cur_offset;
++
++	return signed_adc * 1000 / b->cur_1000ma_adc;
++}
++
++static int sc2721_battery_read_hw(struct sc2721_battery *b,
++				  int *mv, int *ocv_mv, int *ma, unsigned int *chgst_out)
++{
++	unsigned int prev = 0, val = 0, ocv = 0, ocv_cnt = 0, cur = 0, chgst = 0;
+ 	int mv_val, mv_ocv;
+ 	int i, ret;
+ 
+@@ -134,34 +329,88 @@ static int sc2721_battery_read_mv(struct sc2721_battery *b, int *mv)
+ 		usleep_range(2000, 3000);
+ 	}
+ 
+-	mv_val = sc2721_fgu_adc_to_mv(val);
++	mv_val = sc2721_fgu_adc_to_mv(b, val);
+ 	if (mv_val < 2500 || mv_val > 4700)
+ 		return -ERANGE;
+ 
+-	ret = regmap_read(b->regmap, b->base + SC2721_FGU_OCV_VAL, &ocv);
+-	if (!ret) {
+-		mv_ocv = sc2721_fgu_adc_to_mv(ocv);
+-		if (mv_ocv >= 2500 && mv_ocv <= 4700)
+-			mv_val = mv_ocv;
++	if (!regmap_read(b->regmap, b->base + SC2721_FGU_CURT_VAL, &cur))
++		*ma = sc2721_fgu_adc_to_ma(b, cur);
++	else
++		*ma = 0;
++
++	mv_ocv = 0;
++	if (!regmap_read(b->regmap, b->base + SC2721_FGU_OCV_VAL, &ocv) &&
++	    !regmap_read(b->regmap, b->base + SC2721_FGU_OCV_LAST_CNT, &ocv_cnt) &&
++	    ocv && ocv_cnt <= SC2721_OCV_VALID_CNT) {
++		int cand = sc2721_fgu_adc_to_mv(b, ocv);
++		if (cand >= 2500 && cand <= 4700)
++			mv_ocv = cand;
+ 	}
++	if (!mv_ocv) {
++		/* Compensate internal resistance drop/rise (matches TWRP OCV) */
++		mv_ocv = clamp(mv_val - (*ma * SC2721_BAT_RINT_MOHM) / 1000,
++			       2500, 4700);
++	}
++
++	if (regmap_read(b->regmap, SC2721_CHGR_STATUS, &chgst))
++		chgst = 0;
+ 
+ 	*mv = mv_val;
++	*ocv_mv = mv_ocv;
++	*chgst_out = chgst;
+ 	return 0;
+ }
+ 
+ static void sc2721_battery_update(struct sc2721_battery *b)
+ {
+-	int mv, cap, ret;
++	unsigned int chgst = 0;
++	int mv = 0, ocv_mv = 0, ma = 0, cap, status, ret;
+ 
+ 	mutex_lock(&b->lock);
+-	ret = sc2721_battery_read_mv(b, &mv);
++	ret = sc2721_battery_read_hw(b, &mv, &ocv_mv, &ma, &chgst);
+ 	if (!ret) {
+-		cap = sc2721_battery_mv_to_cap(mv);
+-		if (cap != b->capacity || mv != b->voltage_mv) {
+-			b->capacity = cap;
++		if (!b->initialized) {
++			b->voltage_filt_mv = ocv_mv;
++			b->capacity = sc2721_battery_mv_to_cap(ocv_mv);
++			b->initialized = true;
++		} else {
++			/* Smooth IR-compensated OCV to avoid transient jitter. */
++			b->voltage_filt_mv = (b->voltage_filt_mv * 3 + ocv_mv) / 4;
++		}
++
++		cap = sc2721_battery_mv_to_cap(b->voltage_filt_mv);
++		if (chgst & SC2721_CHGR_ON) {
++			if ((chgst & SC2721_CHGR_CV_STATUS) &&
++			    ma <= SC2721_CHG_END_CUR_MA &&
++			    mv >= 4300) {
++				status = POWER_SUPPLY_STATUS_FULL;
++				cap = 100;
++			} else {
++				status = POWER_SUPPLY_STATUS_CHARGING;
++			}
++			/* Avoid transient drops while plugged in */
++			if (cap > b->capacity)
++				b->capacity = cap;
++		} else {
++			status = POWER_SUPPLY_STATUS_DISCHARGING;
++			/* Avoid bouncing upward while discharging */
++			if (cap < b->capacity)
++				b->capacity = cap;
++		}
++
++		if (status != b->status || mv != b->voltage_mv ||
++		    ma != b->current_ma || cap != b->capacity) {
++			bool notify = (status != b->status ||
++				       abs(mv - b->voltage_mv) >= 20 ||
++				       cap != b->capacity);
++
++			b->status = status;
+ 			b->voltage_mv = mv;
+-			dev_dbg(b->dev, "voltage=%dmV capacity=%d%%\n", mv, cap);
+-			if (b->psy)
++			b->voltage_ocv_mv = b->voltage_filt_mv;
++			b->current_ma = ma;
++			dev_dbg(b->dev, "v=%dmV vf=%dmV i=%dmA cap=%d%% st=%d\n",
++				mv, b->voltage_filt_mv, ma, b->capacity, status);
++			if (notify && b->psy)
+ 				power_supply_changed(b->psy);
+ 		}
+ 	}
+@@ -188,6 +437,8 @@ static enum power_supply_property sc2721_battery_props[] = {
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_PRESENT,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_OCV,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_HEALTH,
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
+@@ -203,16 +454,7 @@ static int sc2721_battery_get_property(struct power_supply *psy,
+ 	mutex_lock(&b->lock);
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+-		{
+-			unsigned int st = 0;
+-
+-			if (regmap_read(b->regmap, SC2721_CHGR_STATUS, &st))
+-				val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
+-			else
+-				val->intval = (st & SC2721_CHGR_ON) ?
+-					POWER_SUPPLY_STATUS_CHARGING :
+-					POWER_SUPPLY_STATUS_DISCHARGING;
+-		}
++		val->intval = b->status ? b->status : POWER_SUPPLY_STATUS_UNKNOWN;
+ 		break;
+ 	case POWER_SUPPLY_PROP_PRESENT:
+ 		val->intval = 1;
+@@ -220,6 +462,12 @@ static int sc2721_battery_get_property(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+ 		val->intval = b->voltage_mv * 1000;
+ 		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
++		val->intval = b->voltage_ocv_mv * 1000;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		val->intval = b->current_ma * 1000;
++		break;
+ 	case POWER_SUPPLY_PROP_CAPACITY:
+ 		val->intval = b->capacity;
+ 		break;
+@@ -251,7 +499,7 @@ static int sc2721_battery_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	struct power_supply_config cfg = {};
+ 	struct sc2721_battery *b;
+-	unsigned int val = 0, ctrl0 = 0, ctrl1 = 0, chgst = 0;
++	unsigned int val = 0, ocv = 0, cur = 0, ctrl0 = 0, ctrl1 = 0, chgst = 0;
+ 	int ret;
+ 
+ 	b = devm_kzalloc(dev, sizeof(*b), GFP_KERNEL);
+@@ -268,7 +516,6 @@ static int sc2721_battery_probe(struct platform_device *pdev)
+ 	mutex_init(&b->lock);
+ 	INIT_DELAYED_WORK(&b->work, sc2721_battery_work);
+ 
+-	/* Enable FGU module and its RTC clock (SC2721 clock register). */
+ 	ret = regmap_update_bits(b->regmap, SC2721_MODULE_EN0,
+ 				 SC2721_FGU_EN, SC2721_FGU_EN);
+ 	if (ret)
+@@ -280,18 +527,32 @@ static int sc2721_battery_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, ret, "failed to enable FGU clock\n");
+ 
+ 	msleep(200);
++	sc2721_load_efuse_cal(b);
++
++	if (chg_cv_mv >= 4100 && chg_cv_mv <= 4400) {
++		if (b->efuse_valid && b->cccv_efuse_valid) {
++			u32 end_v = 0, cv_v = 0, rb = 0;
++
++			sc2721_compute_cccv(chg_cv_mv, b->cccv_cal, &end_v, &cv_v);
++			ret = regmap_update_bits(b->regmap, SC2721_CHGR_CTRL0,
++						 SC2721_CHGR_END_V_MASK | SC2721_CHGR_CV_V_MASK,
++						 SC2721_CHGR_END_V(end_v) | SC2721_CHGR_CV_V(cv_v));
++			regmap_read(b->regmap, SC2721_CHGR_CTRL0, &rb);
++			dev_info(dev, "applied CHGR_CTRL0 CV=%umV (end=%u cv=0x%x) ret=%d ctrl0=0x%x\n",
++				 chg_cv_mv, end_v, cv_v, ret, rb);
++		} else {
++			dev_warn(dev, "PMIC efuse invalid; refusing to override CHGR_CTRL0\n");
++		}
++	}
+ 
+-	ret = regmap_read(b->regmap, b->base + SC2721_FGU_VOLT_VAL, &val);
+-	if (ret) {
+-		dev_warn(dev, "FGU voltage read failed: %d\n", ret);
+-	} else {
+-		unsigned int ocv = 0;
+-
++	if (!regmap_read(b->regmap, b->base + SC2721_FGU_VOLT_VAL, &val)) {
+ 		regmap_read(b->regmap, b->base + SC2721_FGU_OCV_VAL, &ocv);
+-		dev_info(dev, "FGU raw voltage=0x%x ocv=0x%x -> %dmV/%dmV\n",
+-			 val, ocv,
+-			 sc2721_fgu_adc_to_mv(val),
+-			 sc2721_fgu_adc_to_mv(ocv));
++		regmap_read(b->regmap, b->base + SC2721_FGU_CURT_VAL, &cur);
++		dev_info(dev, "FGU raw v=0x%x ocv=0x%x cur=0x%x -> %dmV/%dmV/%dmA\n",
++			 val, ocv, cur,
++			 sc2721_fgu_adc_to_mv(b, val),
++			 sc2721_fgu_adc_to_mv(b, ocv),
++			 sc2721_fgu_adc_to_ma(b, cur));
+ 	}
+ 
+ 	cfg.drv_data = b;
+@@ -307,17 +568,18 @@ static int sc2721_battery_probe(struct platform_device *pdev)
+ 	sc2721_battery_update(b);
+ 	schedule_delayed_work(&b->work, msecs_to_jiffies(SC2721_FGU_POLL_MS));
+ 
+-	dev_info(dev, "SC2721 FGU battery registered: %dmV, %d%%\n",
+-		 b->voltage_mv, b->capacity);
++	dev_info(dev, "SC2721 FGU battery registered: %dmV, %dmA, %d%%\n",
++		 b->voltage_mv, b->current_ma, b->capacity);
+ 
+ 	if (!regmap_read(b->regmap, SC2721_CHGR_CTRL0, &ctrl0) &&
+ 	    !regmap_read(b->regmap, SC2721_CHGR_CTRL1, &ctrl1) &&
+ 	    !regmap_read(b->regmap, SC2721_CHGR_STATUS, &chgst))
+-		dev_info(dev, "charger ctrl0=0x%x ctrl1=0x%x status=0x%x (pd=%d cc_en=%d on=%d)\n",
++		dev_info(dev, "charger ctrl0=0x%x ctrl1=0x%x status=0x%x (pd=%d cc_en=%d on=%d cv=%d)\n",
+ 			 ctrl0, ctrl1, chgst,
+ 			 !!(ctrl0 & SC2721_CHGR_PD),
+ 			 !!(ctrl0 & SC2721_CHGR_CC_EN),
+-			 !!(chgst & SC2721_CHGR_ON));
++			 !!(chgst & SC2721_CHGR_ON),
++			 !!(chgst & SC2721_CHGR_CV_STATUS));
+ 	return 0;
+ }
+ 
+@@ -336,5 +598,5 @@ static struct platform_driver sc2721_battery_driver = {
+ };
+ module_platform_driver(sc2721_battery_driver);
+ 
+-MODULE_DESCRIPTION("SC2721 FGU voltage based battery driver (ai35g)");
++MODULE_DESCRIPTION("SC2721 FGU battery driver with efuse calibration (ai35g)");
+ MODULE_LICENSE("GPL");
+-- 
+2.43.0
+

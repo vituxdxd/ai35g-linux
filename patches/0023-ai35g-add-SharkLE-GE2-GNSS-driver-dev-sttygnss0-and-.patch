@@ -1,0 +1,1495 @@
+From 2777b98efa04c4bda70af2f6d0a23307ff474644 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:02:38 +0000
+Subject: [PATCH 23/23] ai35g: add SharkLE GE2 GNSS driver (/dev/sttygnss0) and
+ vddsim2 probe ctl (v109-v113)
+
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts |   32 +
+ drivers/misc/Makefile                      |    2 +-
+ drivers/misc/ai35g_gnss.c                  | 1099 ++++++++++++++++++++
+ drivers/misc/ai35g_wcn.h                   |    9 +
+ drivers/misc/ai35g_wcn_boot.c              |  200 +++-
+ 5 files changed, 1314 insertions(+), 28 deletions(-)
+ create mode 100644 drivers/misc/ai35g_gnss.c
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index fafbdc98a..36fee0c86 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -413,6 +413,31 @@ cpwcn_btwf: wcn@88000000 {
+ 		vddwifipa-supply = <&vddwifipa>;
+ 		mboxes = <&mailbox 5>;
+ 	};
++
++	cpwcn_gnss: gnss@88300000 {
++		compatible = "sprd,integrate_gnss";
++		sprd,name = "wcn_gnss";
++		reg = <0x0 0x88300000 0x0 0x15a800>;
++		sprd,syscon-ap-apb = <&aon_apb_regs>;
++		sprd,syscon-ap-pmu = <&pmu_apb_regs>;
++		sprd,syscon-ap-pub-apb = <&pub_apb_regs>;
++		sprd,syscon-anlg-wrap-wcn = <&anlg_wrap_wcn_regs>;
++		sprd,syscon-anlg-phy-g6 = <&anlg_phy_g6_regs>;
++		sprd,ctrl-reg = <0x1578 0x30a0 0x2100 0x20cc 0x20b0 0x157c>;
++		sprd,ctrl-mask = <0x3300000 0xffff 0x3000000 0x80000 0xa00 0x40>;
++		sprd,ctrl-value = <0x300000 0x808 0x3000000 0x80000 0xa00 0x40>;
++		sprd,ctrl-rw-offset = <0x1000 0x0 0x2000 0x2000 0x2000 0x1000>;
++		sprd,ctrl-us-delay = <10 10 10 10 10 10>;
++		sprd,ctrl-type = <0 2 1 1 1 0>;
++		sprd,ctrl-shutdown-reg = <0x257c 0x10b0>;
++		sprd,ctrl-shutdown-mask = <0x40 0x800>;
++		sprd,ctrl-shutdown-value = <0x40 0x800>;
++		sprd,ctrl-shutdown-rw-offset = <0x2000 0x1000>;
++		sprd,ctrl-shutdown-us-delay = <10 10>;
++		sprd,ctrl-shutdown-type = <0 1>;
++		vddwcn-supply = <&vddcon>;
++		mboxes = <&mailbox 6>;
++	};
+ };
+ 
+ / {
+@@ -467,3 +492,10 @@ &ap_dma {
+ 	dma-channels = <28>;
+ 	status = "okay";
+ };
++
++/ {
++	vddsim2_ctl: regulator-vddsim2 {
++		compatible = "regulator-output";
++		vout-supply = <&vddsim2>;
++	};
++};
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index b88a95ea5..16a47e546 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -72,4 +72,4 @@ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_INTEL_SSEI)	+= issei/
+ obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
+-obj-$(CONFIG_AI35G_WCN_BOOT)	+= ai35g_wcn_boot.o ai35g_wcn_sipc.o ai35g_bt_hci.o ai35g_wifi.o
++obj-$(CONFIG_AI35G_WCN_BOOT)	+= ai35g_wcn_boot.o ai35g_wcn_sipc.o ai35g_bt_hci.o ai35g_wifi.o ai35g_gnss.o
+diff --git a/drivers/misc/ai35g_gnss.c b/drivers/misc/ai35g_gnss.c
+new file mode 100644
+index 000000000..74fb0e535
+--- /dev/null
++++ b/drivers/misc/ai35g_gnss.c
+@@ -0,0 +1,1099 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal integrated SharkLE GE2 GNSS (cpwcn_gnss) driver for
++ * Microwear ULTRA Ai 3 5G (UNISOC SC9832E / SL8541E).
++ *
++ * Strictly inert at probe time (zero idle power draw).
++ * Shares vddcon, 26 MHz clock, and WCN SYS power domain with ai35g_wcn_boot.
++ * Exposes sysfs power_state/status/regs/firmware and /dev/sttygnss0 (sbuf ch=4).
++ */
++
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/fs.h>
++#include <linux/io.h>
++#include <linux/kfifo.h>
++#include <linux/mailbox_client.h>
++#include <linux/mfd/syscon.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/poll.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++
++#include "ai35g_wcn.h"
++
++#define GNSS_MEM_MIN_SIZE		0x0015a800U
++#define GNSS_FW_MAX_LEN			0x00100000U
++
++#define GNSS_SIPC_SMEM_OFF		0x0011b000U
++#define GNSS_SIPC_SMEM_SIZE		0x00032000U
++#define GNSS_SBUF_CH			4
++#define GNSS_SBUF_RINGNR		1
++#define GNSS_SBUF_TX_SZ			0x0000c800U
++#define GNSS_SBUF_RX_SZ			0x00019000U
++
++#define GNSS_STATUS_OFF			0x0014f004U
++#define GNSS_REC_AON_CHIPID_OFF		0x00150000U
++#define GNSS_EFUSE_DATA_OFF		0x00150008U
++#define GNSS_EFUSE_ENABLE_OFF		0x00150024U
++#define GNSS_CALI_FLAG_OFF		0x00150028U
++#define GNSS_CALI_FLAG_CP_ADDR		(GNSS_CALI_FLAG_OFF + 0x00300000U)
++#define GNSS_CALI_DONE_FLAG		0x01314520U
++#define GNSS_TEST_OFF			0x00150050U
++#define GNSS_TEST_MAGIC			0x12345678U
++
++#define GNSS_REG_MAX			8
++#define GNSS_SHUTDOWN_MAX		4
++#define GNSS_POLL_COUNT			256
++#define GNSS_POLL_MS			20
++
++#define GNSS_RX_FIFO_DEPTH		64
++#define GNSS_TX_FIFO_DEPTH		64
++#define GNSS_IO_CHUNK_MAX		4096
++
++enum {
++	GRMAP_AON_APB = 0,
++	GRMAP_PMU_APB = 1,
++	GRMAP_PUB_APB = 2,
++	GRMAP_ANLG_WRAP_WCN = 3,
++	GRMAP_ANLG_PHY_G6 = 5,
++	GRMAP_NR = 6,
++};
++
++struct gnss_ctrl_seq {
++	u32 reg;
++	u32 mask;
++	u32 val;
++	u32 rw_off;
++	u32 us_delay;
++	u32 type;
++};
++
++struct gnss_smsg {
++	u8 channel;
++	u8 type;
++	u16 flag;
++	u32 value;
++} __packed;
++
++struct gnss_sbuf_ring_hdr {
++	u32 txbuf_addr;
++	u32 txbuf_size;
++	u32 txbuf_rdptr;
++	u32 txbuf_wrptr;
++	u32 rxbuf_addr;
++	u32 rxbuf_size;
++	u32 rxbuf_rdptr;
++	u32 rxbuf_wrptr;
++};
++
++struct gnss_sbuf_smem_hdr {
++	u32 ringnr;
++	struct gnss_sbuf_ring_hdr headers[GNSS_SBUF_RINGNR];
++};
++
++struct ai35g_gnss {
++	struct device *dev;
++	struct mutex lock;
++	struct mutex tx_lock;
++	struct mutex rx_lock;
++
++	void __iomem *mem;
++	resource_size_t mem_size;
++	struct regmap *rmap[GRMAP_NR];
++	struct gnss_ctrl_seq ctrl[GNSS_REG_MAX];
++	u32 ctrl_nr;
++	struct gnss_ctrl_seq shut[GNSS_SHUTDOWN_MAX];
++	u32 shut_nr;
++
++	/* SIPC sbuf ch=4 state */
++	void __iomem *smem;
++	struct gnss_sbuf_ring_hdr __iomem *rh;
++	void __iomem *tx_virt;
++	void __iomem *rx_virt;
++	bool sbuf_open;
++	bool sbuf_ready;
++	bool open_sent;
++
++	/* Mailbox */
++	struct mbox_client mcl;
++	struct mbox_chan *mchan;
++	spinlock_t rx_fifo_lock;
++	DECLARE_KFIFO(rx_fifo, struct gnss_smsg, GNSS_RX_FIFO_DEPTH);
++	struct work_struct rx_work;
++	spinlock_t tx_fifo_lock;
++	DECLARE_KFIFO(tx_fifo, struct gnss_smsg, GNSS_TX_FIFO_DEPTH);
++	struct work_struct tx_work;
++
++	u32 rx_cnt;
++	u32 tx_cnt;
++	u32 tx_done_cnt;
++	u32 tx_err_cnt;
++	u32 sbuf_rx_bytes;
++	u32 sbuf_tx_bytes;
++	u32 last_smsg_ch;
++	u32 last_smsg_type;
++	u32 last_smsg_flag;
++	u32 last_smsg_val;
++
++	wait_queue_head_t rx_wq;
++	struct miscdevice mdev;
++	bool mdev_registered;
++
++	bool powered;
++	bool shared_held;
++	bool calibrated;
++	char fw_name[64];
++};
++
++static struct ai35g_gnss *g_gnss;
++
++static int gnss_parse_seq(struct device_node *np, const char *prefix,
++			  struct gnss_ctrl_seq *seq, u32 max_nr, u32 *out_nr)
++{
++	char name[48];
++	u32 buf[GNSS_REG_MAX];
++	int nr, i, ret;
++
++	snprintf(name, sizeof(name), "%s-reg", prefix);
++	nr = of_property_count_elems_of_size(np, name, sizeof(u32));
++	if (nr <= 0 || nr > max_nr)
++		return -EINVAL;
++
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].reg = buf[i];
++
++	snprintf(name, sizeof(name), "%s-mask", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].mask = buf[i];
++
++	snprintf(name, sizeof(name), "%s-value", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].val = buf[i];
++
++	snprintf(name, sizeof(name), "%s-rw-offset", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].rw_off = buf[i];
++
++	snprintf(name, sizeof(name), "%s-us-delay", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].us_delay = buf[i];
++
++	snprintf(name, sizeof(name), "%s-type", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].type = buf[i];
++
++	*out_nr = nr;
++	return 0;
++}
++
++static void gnss_run_seq(struct ai35g_gnss *g, const char *tag,
++			 const struct gnss_ctrl_seq *seq, u32 nr)
++{
++	u32 i;
++
++	for (i = 0; i < nr; i++) {
++		struct regmap *rm;
++		u32 rreg = seq[i].reg - seq[i].rw_off;
++		unsigned int before = 0, after = 0;
++
++		if (seq[i].type >= GRMAP_NR || !g->rmap[seq[i].type]) {
++			dev_err(g->dev, "%s[%u]: invalid rmap type %u\n",
++				tag, i, seq[i].type);
++			continue;
++		}
++		rm = g->rmap[seq[i].type];
++		regmap_read(rm, rreg, &before);
++		if (seq[i].val || seq[i].rw_off == 0)
++			regmap_write(rm, seq[i].reg, seq[i].val);
++		if (seq[i].us_delay >= 10)
++			usleep_range(seq[i].us_delay, seq[i].us_delay + 40);
++		else if (seq[i].us_delay)
++			udelay(seq[i].us_delay);
++		regmap_read(rm, rreg, &after);
++		dev_info(g->dev,
++			 "%s[%u] type=%u wreg=0x%x rreg=0x%x val=0x%x 0x%x->0x%x\n",
++			 tag, i, seq[i].type, seq[i].reg, rreg, seq[i].val,
++			 before, after);
++	}
++}
++
++static void gnss_queue_tx(struct ai35g_gnss *g, u8 ch, u8 type,
++			  u16 flag, u32 value)
++{
++	struct gnss_smsg msg = {
++		.channel = ch,
++		.type = type,
++		.flag = flag,
++		.value = value,
++	};
++	unsigned long flags;
++
++	if (!READ_ONCE(g->mchan))
++		return;
++
++	spin_lock_irqsave(&g->tx_fifo_lock, flags);
++	if (!kfifo_put(&g->tx_fifo, msg))
++		dev_warn_ratelimited(g->dev, "gnss smsg tx fifo full\n");
++	spin_unlock_irqrestore(&g->tx_fifo_lock, flags);
++	schedule_work(&g->tx_work);
++}
++
++static void gnss_tx_work_fn(struct work_struct *work)
++{
++	struct ai35g_gnss *g = container_of(work, struct ai35g_gnss, tx_work);
++	struct gnss_smsg msg;
++	struct mbox_chan *mchan;
++	u32 raw[2];
++	unsigned long flags;
++
++	while (1) {
++		int ret;
++
++		mchan = READ_ONCE(g->mchan);
++		if (!mchan)
++			break;
++
++		spin_lock_irqsave(&g->tx_fifo_lock, flags);
++		if (!kfifo_peek(&g->tx_fifo, &msg)) {
++			spin_unlock_irqrestore(&g->tx_fifo_lock, flags);
++			break;
++		}
++		spin_unlock_irqrestore(&g->tx_fifo_lock, flags);
++
++		memcpy(raw, &msg, sizeof(raw));
++		ret = mbox_send_message(mchan, raw);
++		if (ret < 0) {
++			g->tx_err_cnt++;
++			dev_warn_ratelimited(g->dev,
++					     "gnss mbox_send failed: %d (ch=%u type=%u flag=0x%x)\n",
++					     ret, msg.channel, msg.type, msg.flag);
++			if (!READ_ONCE(g->mchan))
++				break;
++			msleep(5);
++			schedule_work(&g->tx_work);
++			break;
++		}
++		spin_lock_irqsave(&g->tx_fifo_lock, flags);
++		kfifo_skip(&g->tx_fifo);
++		spin_unlock_irqrestore(&g->tx_fifo_lock, flags);
++		g->tx_cnt++;
++	}
++}
++
++static void gnss_rx_work_fn(struct work_struct *work)
++{
++	struct ai35g_gnss *g = container_of(work, struct ai35g_gnss, rx_work);
++	struct gnss_smsg msg;
++	unsigned long flags;
++
++	while (1) {
++		spin_lock_irqsave(&g->rx_fifo_lock, flags);
++		if (!kfifo_get(&g->rx_fifo, &msg)) {
++			spin_unlock_irqrestore(&g->rx_fifo_lock, flags);
++			break;
++		}
++		spin_unlock_irqrestore(&g->rx_fifo_lock, flags);
++
++		g->rx_cnt++;
++		g->last_smsg_ch = msg.channel;
++		g->last_smsg_type = msg.type;
++		g->last_smsg_flag = msg.flag;
++		g->last_smsg_val = msg.value;
++
++		dev_info_ratelimited(g->dev,
++				     "smsg RX[%u]: ch=%u type=%u flag=0x%04x val=0x%08x\n",
++				     g->rx_cnt - 1, msg.channel, msg.type,
++				     msg.flag, msg.value);
++
++		if (msg.channel != GNSS_SBUF_CH)
++			continue;
++
++		switch (msg.type) {
++		case SMSG_TYPE_OPEN:
++			WRITE_ONCE(g->sbuf_ready, false);
++			g->sbuf_open = true;
++			gnss_queue_tx(g, GNSS_SBUF_CH, SMSG_TYPE_OPEN,
++				      SMSG_OPEN_MAGIC, 0);
++			break;
++		case SMSG_TYPE_CLOSE:
++			WRITE_ONCE(g->sbuf_ready, false);
++			g->sbuf_open = false;
++			gnss_queue_tx(g, GNSS_SBUF_CH, SMSG_TYPE_CLOSE,
++				      SMSG_CLOSE_MAGIC, 0);
++			wake_up_interruptible(&g->rx_wq);
++			break;
++		case SMSG_TYPE_CMD:
++			if (msg.flag == SMSG_CMD_SBUF_INIT) {
++				WRITE_ONCE(g->sbuf_ready, true);
++				gnss_queue_tx(g, GNSS_SBUF_CH, SMSG_TYPE_DONE,
++					      SMSG_DONE_SBUF_INIT,
++					      GNSS_SIPC_SMEM_OFF);
++				dev_info(g->dev,
++					 "gnss sbuf ch=%u READY mapped=0x%08x size=0x%x\n",
++					 GNSS_SBUF_CH, GNSS_SIPC_SMEM_OFF,
++					 GNSS_SIPC_SMEM_SIZE);
++				wake_up_interruptible(&g->rx_wq);
++			}
++			break;
++		case SMSG_TYPE_EVENT:
++			if (msg.flag == SMSG_EVENT_SBUF_WRPTR)
++				wake_up_interruptible(&g->rx_wq);
++			break;
++		default:
++			break;
++		}
++	}
++}
++
++static void gnss_mbox_tx_done(struct mbox_client *cl, void *msg, int r)
++{
++	struct ai35g_gnss *g = container_of(cl, struct ai35g_gnss, mcl);
++
++	g->tx_done_cnt++;
++}
++
++static void gnss_mbox_rx_cb(struct mbox_client *cl, void *data)
++{
++	struct ai35g_gnss *g = container_of(cl, struct ai35g_gnss, mcl);
++	struct gnss_smsg msg;
++	unsigned long flags;
++
++	memcpy(&msg, data, sizeof(msg));
++	spin_lock_irqsave(&g->rx_fifo_lock, flags);
++	if (!kfifo_put(&g->rx_fifo, msg))
++		dev_warn_ratelimited(g->dev, "gnss smsg rx fifo full\n");
++	spin_unlock_irqrestore(&g->rx_fifo_lock, flags);
++	schedule_work(&g->rx_work);
++}
++
++static void gnss_init_smem(struct ai35g_gnss *g)
++{
++	struct gnss_sbuf_smem_hdr __iomem *sh = g->smem;
++	u32 hsize = sizeof(struct gnss_sbuf_smem_hdr);
++	u32 tx_off = hsize;
++	u32 rx_off = tx_off + GNSS_SBUF_TX_SZ;
++
++	memset_io(g->smem, 0, GNSS_SIPC_SMEM_SIZE);
++	writel(GNSS_SBUF_RINGNR, &sh->ringnr);
++
++	g->rh = &sh->headers[0];
++	g->tx_virt = g->smem + tx_off;
++	g->rx_virt = g->smem + rx_off;
++
++	writel(GNSS_SIPC_SMEM_OFF + tx_off, &g->rh->txbuf_addr);
++	writel(GNSS_SBUF_TX_SZ, &g->rh->txbuf_size);
++	writel(0, &g->rh->txbuf_rdptr);
++	writel(0, &g->rh->txbuf_wrptr);
++	writel(GNSS_SIPC_SMEM_OFF + rx_off, &g->rh->rxbuf_addr);
++	writel(GNSS_SBUF_RX_SZ, &g->rh->rxbuf_size);
++	writel(0, &g->rh->rxbuf_rdptr);
++	writel(0, &g->rh->rxbuf_wrptr);
++	wmb();
++
++	g->sbuf_open = false;
++	WRITE_ONCE(g->sbuf_ready, false);
++	g->open_sent = false;
++	g->rx_cnt = 0;
++	g->tx_cnt = 0;
++	g->tx_done_cnt = 0;
++	g->tx_err_cnt = 0;
++	g->sbuf_rx_bytes = 0;
++	g->sbuf_tx_bytes = 0;
++}
++
++static u32 gnss_sbuf_rx_avail(struct ai35g_gnss *g)
++{
++	u32 rd, wr;
++
++	if (!g->rh || !READ_ONCE(g->sbuf_ready))
++		return 0;
++	rd = readl(&g->rh->rxbuf_rdptr);
++	wr = readl(&g->rh->rxbuf_wrptr);
++	return wr - rd;
++}
++
++static u32 gnss_sbuf_tx_space(struct ai35g_gnss *g)
++{
++	u32 rd, wr, used;
++
++	if (!g->rh || !READ_ONCE(g->sbuf_ready))
++		return 0;
++	rd = readl(&g->rh->txbuf_rdptr);
++	wr = readl(&g->rh->txbuf_wrptr);
++	used = wr - rd;
++	if (used >= GNSS_SBUF_TX_SZ)
++		return 0;
++	return GNSS_SBUF_TX_SZ - used;
++}
++
++static void gnss_power_down_locked(struct ai35g_gnss *g)
++{
++	struct mbox_chan *mchan;
++	unsigned long flags;
++
++	WRITE_ONCE(g->sbuf_ready, false);
++	g->sbuf_open = false;
++	g->open_sent = false;
++	WRITE_ONCE(g->powered, false);
++	wake_up_interruptible(&g->rx_wq);
++
++	/* Drop pending mailbox work and release channel 6 */
++	mchan = READ_ONCE(g->mchan);
++	WRITE_ONCE(g->mchan, NULL);
++	cancel_work_sync(&g->rx_work);
++	cancel_work_sync(&g->tx_work);
++	spin_lock_irqsave(&g->rx_fifo_lock, flags);
++	kfifo_reset(&g->rx_fifo);
++	spin_unlock_irqrestore(&g->rx_fifo_lock, flags);
++	spin_lock_irqsave(&g->tx_fifo_lock, flags);
++	kfifo_reset(&g->tx_fifo);
++	spin_unlock_irqrestore(&g->tx_fifo_lock, flags);
++	if (mchan)
++		mbox_free_channel(mchan);
++
++	/* Assert GNSS CPU stop + reset (leaves BTWF bits intact) */
++	gnss_run_seq(g, "shut", g->shut, g->shut_nr);
++
++	if (g->shared_held) {
++		ai35g_wcn_shared_power_put(g->dev);
++		g->shared_held = false;
++	}
++	dev_info(g->dev, "GNSS powered off\n");
++}
++
++static int gnss_load_fw(struct ai35g_gnss *g)
++{
++	const struct firmware *fw = NULL;
++	u32 id0 = 0, id1 = 0;
++	int ret;
++
++	ret = ai35g_wcn_get_chip_ids(&id0, &id1);
++	if (ret)
++		return ret;
++
++	ret = request_firmware_direct(&fw, g->fw_name, g->dev);
++	if (ret) {
++		dev_err(g->dev, "request_firmware %s failed: %d\n",
++			g->fw_name, ret);
++		return ret;
++	}
++	if (fw->size > GNSS_FW_MAX_LEN) {
++		dev_err(g->dev, "%s too large: %zu\n", g->fw_name, fw->size);
++		release_firmware(fw);
++		return -EFBIG;
++	}
++
++	/* Clear status/test/cali flags before releasing CPU reset */
++	writel(0, g->mem + GNSS_STATUS_OFF);
++	writel(0, g->mem + GNSS_TEST_OFF);
++	if (!g->calibrated)
++		writel(0, g->mem + GNSS_CALI_FLAG_OFF);
++
++	memcpy_toio(g->mem, fw->data, fw->size);
++	dev_info(g->dev, "loaded %s (%zu bytes), w0=0x%08x w1=0x%08x\n",
++		 g->fw_name, fw->size, readl(g->mem), readl(g->mem + 4));
++	release_firmware(fw);
++
++	/* Write AON chip IDs (distinguishes SharkLE vs Pike2) */
++	writel(id0, g->mem + GNSS_REC_AON_CHIPID_OFF);
++	writel(id1, g->mem + GNSS_REC_AON_CHIPID_OFF + 4);
++	wmb();
++	return 0;
++}
++
++static int gnss_power_up_locked(struct ai35g_gnss *g)
++{
++	int ret, i;
++	u32 cali, test_val, prev_cali = 0, prev_test = 0;
++	struct mbox_chan *mchan;
++
++	if (READ_ONCE(g->powered))
++		return 0;
++
++	/* Tell Marlin2 BTWF where GNSS cali flag lives and that GNSS exists */
++	ret = ai35g_wcn_set_gnss_info(GNSS_CALI_FLAG_CP_ADDR, true);
++	if (ret)
++		return ret;
++
++	ret = ai35g_wcn_shared_power_get(g->dev);
++	if (ret)
++		return ret;
++	g->shared_held = true;
++
++	ret = gnss_load_fw(g);
++	if (ret)
++		goto err_off;
++
++	gnss_init_smem(g);
++
++	mchan = mbox_request_channel(&g->mcl, 0);
++	if (IS_ERR(mchan)) {
++		ret = PTR_ERR(mchan);
++		dev_err(g->dev, "mbox_request_channel(6) failed: %d\n", ret);
++		goto err_off;
++	}
++	WRITE_ONCE(g->mchan, mchan);
++	dev_info(g->dev, "GNSS mailbox channel 6 requested\n");
++
++	wmb();
++	gnss_run_seq(g, "ctrl", g->ctrl, g->ctrl_nr);
++	WRITE_ONCE(g->powered, true);
++
++	for (i = 0; i < GNSS_POLL_COUNT; i++) {
++		cali = readl(g->mem + GNSS_CALI_FLAG_OFF);
++		test_val = readl(g->mem + GNSS_TEST_OFF);
++		if (i == 0 || cali != prev_cali || test_val != prev_test) {
++			dev_info(g->dev,
++				 "gnss poll[%d]: cali=0x%08x test=0x%08x status=0x%08x\n",
++				 i, cali, test_val,
++				 readl(g->mem + GNSS_STATUS_OFF));
++			prev_cali = cali;
++			prev_test = test_val;
++		}
++		if (!g->calibrated) {
++			if (cali == GNSS_CALI_DONE_FLAG) {
++				dev_info(g->dev,
++					 "GNSS cali done (0x%08x, status=0x%x) at poll %d (~%d ms)\n",
++					 cali, readl(g->mem + GNSS_STATUS_OFF),
++					 i, i * GNSS_POLL_MS);
++				g->calibrated = true;
++				break;
++			}
++		} else if (test_val == GNSS_TEST_MAGIC) {
++			dev_info(g->dev,
++				 "GNSS warm boot READY (cali=0x%08x test=0x%08x status=0x%x) at poll %d (~%d ms)\n",
++				 cali, test_val, readl(g->mem + GNSS_STATUS_OFF),
++				 i, i * GNSS_POLL_MS);
++			break;
++		}
++		msleep(GNSS_POLL_MS);
++	}
++
++	if (i == GNSS_POLL_COUNT) {
++		dev_warn(g->dev,
++			 "GNSS boot poll timeout: cali=0x%08x test=0x%08x status=0x%08x (leaving powered for inspection)\n",
++			 readl(g->mem + GNSS_CALI_FLAG_OFF),
++			 readl(g->mem + GNSS_TEST_OFF),
++			 readl(g->mem + GNSS_STATUS_OFF));
++	}
++
++	/* Also wait up to 200ms for CP to initiate sbuf OPEN before sending ours */
++	if (g->calibrated && !g->sbuf_open) {
++		int w;
++
++		for (w = 0; w < 10 && !READ_ONCE(g->sbuf_open); w++)
++			msleep(20);
++		if (!READ_ONCE(g->sbuf_open) && !g->open_sent) {
++			g->open_sent = true;
++			gnss_queue_tx(g, GNSS_SBUF_CH, SMSG_TYPE_OPEN,
++				      SMSG_OPEN_MAGIC, 0);
++		}
++	}
++	return 0;
++
++err_off:
++	gnss_power_down_locked(g);
++	return ret;
++}
++
++
++int ai35g_gnss_run_initial_cali(void)
++{
++	struct ai35g_gnss *g = g_gnss;
++	int ret = 0;
++
++	if (!g)
++		return 0;
++
++	mutex_lock(&g->lock);
++	if (!g->calibrated && !READ_ONCE(g->powered)) {
++		dev_info(g->dev, "running pre-BTWF one-time GNSS RF calibration\n");
++		ret = gnss_power_up_locked(g);
++		gnss_power_down_locked(g);
++	}
++	mutex_unlock(&g->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(ai35g_gnss_run_initial_cali);
++
++/* /dev/sttygnss0 char device */
++static int gnss_dev_open(struct inode *inode, struct file *filp)
++{
++	struct ai35g_gnss *g = container_of(filp->private_data,
++					    struct ai35g_gnss, mdev);
++
++	filp->private_data = g;
++	return 0;
++}
++
++static ssize_t gnss_dev_read(struct file *filp, char __user *buf,
++			     size_t count, loff_t *ppos)
++{
++	struct ai35g_gnss *g = filp->private_data;
++	u8 *kbuf;
++	u32 rd, wr, avail, todo, done = 0;
++	int ret = 0;
++
++	if (!count)
++		return 0;
++	if (!READ_ONCE(g->powered))
++		return -ENODEV;
++
++	if (!gnss_sbuf_rx_avail(g)) {
++		if (filp->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		ret = wait_event_interruptible(g->rx_wq,
++					       gnss_sbuf_rx_avail(g) > 0 ||
++					       !READ_ONCE(g->powered));
++		if (ret)
++			return ret;
++		if (!READ_ONCE(g->powered))
++			return 0;
++	}
++
++	kbuf = kmalloc(min_t(size_t, count, GNSS_IO_CHUNK_MAX), GFP_KERNEL);
++	if (!kbuf)
++		return -ENOMEM;
++
++	mutex_lock(&g->rx_lock);
++	if (!READ_ONCE(g->sbuf_ready) || !g->rh) {
++		mutex_unlock(&g->rx_lock);
++		kfree(kbuf);
++		return -EIO;
++	}
++	rd = readl(&g->rh->rxbuf_rdptr);
++	wr = readl(&g->rh->rxbuf_wrptr);
++	avail = wr - rd;
++	todo = min3((u32)count, (u32)GNSS_IO_CHUNK_MAX, avail);
++	while (done < todo) {
++		u32 off = rd % GNSS_SBUF_RX_SZ;
++		u32 chunk = min(todo - done, GNSS_SBUF_RX_SZ - off);
++
++		memcpy_fromio(kbuf + done, g->rx_virt + off, chunk);
++		rd += chunk;
++		done += chunk;
++	}
++	if (done) {
++		wmb();
++		writel(rd, &g->rh->rxbuf_rdptr);
++		wmb();
++		g->sbuf_rx_bytes += done;
++	}
++	mutex_unlock(&g->rx_lock);
++
++	if (done) {
++		gnss_queue_tx(g, GNSS_SBUF_CH, SMSG_TYPE_EVENT,
++			      SMSG_EVENT_SBUF_RDPTR, 0);
++		if (copy_to_user(buf, kbuf, done))
++			ret = -EFAULT;
++		else
++			ret = done;
++	}
++	kfree(kbuf);
++	return ret;
++}
++
++static ssize_t gnss_dev_write(struct file *filp, const char __user *buf,
++			      size_t count, loff_t *ppos)
++{
++	struct ai35g_gnss *g = filp->private_data;
++	u8 *kbuf;
++	u32 rd, wr, space, todo, done = 0;
++
++	if (!count)
++		return 0;
++	if (!READ_ONCE(g->powered) || !READ_ONCE(g->sbuf_ready))
++		return -ENODEV;
++
++	todo = min_t(size_t, count, GNSS_IO_CHUNK_MAX);
++	kbuf = memdup_user(buf, todo);
++	if (IS_ERR(kbuf))
++		return PTR_ERR(kbuf);
++
++	mutex_lock(&g->tx_lock);
++	if (!READ_ONCE(g->sbuf_ready) || !g->rh) {
++		mutex_unlock(&g->tx_lock);
++		kfree(kbuf);
++		return -ENODEV;
++	}
++	rd = readl(&g->rh->txbuf_rdptr);
++	wr = readl(&g->rh->txbuf_wrptr);
++	space = (wr - rd < GNSS_SBUF_TX_SZ) ? (GNSS_SBUF_TX_SZ - (wr - rd)) : 0;
++	if (todo > space)
++		todo = space;
++	while (done < todo) {
++		u32 off = wr % GNSS_SBUF_TX_SZ;
++		u32 chunk = min(todo - done, GNSS_SBUF_TX_SZ - off);
++
++		memcpy_toio(g->tx_virt + off, kbuf + done, chunk);
++		wr += chunk;
++		done += chunk;
++	}
++	if (done) {
++		wmb();
++		writel(wr, &g->rh->txbuf_wrptr);
++		wmb();
++		g->sbuf_tx_bytes += done;
++	}
++	mutex_unlock(&g->tx_lock);
++	kfree(kbuf);
++
++	if (done)
++		gnss_queue_tx(g, GNSS_SBUF_CH, SMSG_TYPE_EVENT,
++			      SMSG_EVENT_SBUF_WRPTR, 0);
++	return done ? (ssize_t)done : -EAGAIN;
++}
++
++static __poll_t gnss_dev_poll(struct file *filp, poll_table *wait)
++{
++	struct ai35g_gnss *g = filp->private_data;
++	__poll_t mask = 0;
++
++	poll_wait(filp, &g->rx_wq, wait);
++	if (!READ_ONCE(g->powered))
++		return EPOLLHUP;
++	if (gnss_sbuf_rx_avail(g) > 0)
++		mask |= EPOLLIN | EPOLLRDNORM;
++	if (gnss_sbuf_tx_space(g) > 0)
++		mask |= EPOLLOUT | EPOLLWRNORM;
++	return mask;
++}
++
++static const struct file_operations gnss_fops = {
++	.owner = THIS_MODULE,
++	.open = gnss_dev_open,
++	.read = gnss_dev_read,
++	.write = gnss_dev_write,
++	.poll = gnss_dev_poll,
++};
++
++/* Sysfs attributes */
++static ssize_t power_state_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", READ_ONCE(g->powered) ? 1 : 0);
++}
++
++static ssize_t power_state_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t count)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++	unsigned int val;
++	int ret;
++
++	ret = kstrtouint(buf, 0, &val);
++	if (ret)
++		return ret;
++
++	mutex_lock(&g->lock);
++	if (val) {
++		bool was_cal = g->calibrated;
++
++		ret = gnss_power_up_locked(g);
++		if (!ret && !was_cal && g->calibrated) {
++			dev_info(g->dev, "GNSS initial cali finished; restarting for normal mode\n");
++			gnss_power_down_locked(g);
++			msleep(50);
++			ret = gnss_power_up_locked(g);
++		}
++	} else {
++		gnss_power_down_locked(g);
++	}
++	mutex_unlock(&g->lock);
++
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(power_state);
++
++static ssize_t firmware_show(struct device *dev,
++			     struct device_attribute *attr, char *buf)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%s\n", g->fw_name);
++}
++
++static ssize_t firmware_store(struct device *dev,
++			      struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++	char name[64];
++	ssize_t len;
++
++	len = strscpy(name, buf, sizeof(name));
++	if (len < 0)
++		return -EINVAL;
++	while (len > 0 && (name[len - 1] == '\n' || name[len - 1] == '\r'))
++		name[--len] = '\0';
++	if (!len || strchr(name, '/') || strstr(name, ".."))
++		return -EINVAL;
++
++	mutex_lock(&g->lock);
++	strscpy(g->fw_name, name, sizeof(g->fw_name));
++	g->calibrated = false;
++	mutex_unlock(&g->lock);
++	return count;
++}
++static DEVICE_ATTR_RW(firmware);
++
++static ssize_t status_show(struct device *dev,
++			   struct device_attribute *attr, char *buf)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++	u32 cali = readl(g->mem + GNSS_CALI_FLAG_OFF);
++	u32 test_val = readl(g->mem + GNSS_TEST_OFF);
++	u32 gstat = readl(g->mem + GNSS_STATUS_OFF);
++	u32 rx_rd = g->rh ? readl(&g->rh->rxbuf_rdptr) : 0;
++	u32 rx_wr = g->rh ? readl(&g->rh->rxbuf_wrptr) : 0;
++	u32 tx_rd = g->rh ? readl(&g->rh->txbuf_rdptr) : 0;
++	u32 tx_wr = g->rh ? readl(&g->rh->txbuf_wrptr) : 0;
++
++	return sysfs_emit(buf,
++		"powered=%d calibrated=%d fw=%s\n"
++		"btwf_powered=%d shared_users=%d\n"
++		"fw_w0=0x%08x fw_w1=0x%08x\n"
++		"cali_flag=0x%08x test_flag=0x%08x gnss_status=0x%08x\n"
++		"mbox=%d rx=%u tx=%u txdone=%u txerr=%u\n"
++		"last_smsg: ch=%u type=%u flag=0x%04x val=0x%08x\n"
++		"sbuf ch=%u open=%d ready=%d rx_bytes=%u tx_bytes=%u\n"
++		"  rx_ptr=%u/%u tx_ptr=%u/%u\n",
++		READ_ONCE(g->powered) ? 1 : 0, g->calibrated ? 1 : 0, g->fw_name,
++		ai35g_wcn_btwf_is_powered() ? 1 : 0,
++		ai35g_wcn_shared_power_users(),
++		readl(g->mem), readl(g->mem + 4),
++		cali, test_val, gstat,
++		READ_ONCE(g->mchan) ? 1 : 0,
++		g->rx_cnt, g->tx_cnt, g->tx_done_cnt, g->tx_err_cnt,
++		g->last_smsg_ch, g->last_smsg_type,
++		g->last_smsg_flag, g->last_smsg_val,
++		GNSS_SBUF_CH, g->sbuf_open ? 1 : 0,
++		READ_ONCE(g->sbuf_ready) ? 1 : 0,
++		g->sbuf_rx_bytes, g->sbuf_tx_bytes,
++		rx_rd, rx_wr, tx_rd, tx_wr);
++}
++static DEVICE_ATTR_RO(status);
++
++static ssize_t regs_show(struct device *dev,
++			 struct device_attribute *attr, char *buf)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++	unsigned int a578 = 0, a57c = 0, pb0 = 0, pcc = 0, pd4 = 0, p100 = 0;
++	unsigned int pub30a0 = 0, g6_28 = 0;
++
++	regmap_read(g->rmap[GRMAP_AON_APB], 0x0578, &a578);
++	regmap_read(g->rmap[GRMAP_AON_APB], 0x057c, &a57c);
++	regmap_read(g->rmap[GRMAP_PMU_APB], 0x00b0, &pb0);
++	regmap_read(g->rmap[GRMAP_PMU_APB], 0x00cc, &pcc);
++	regmap_read(g->rmap[GRMAP_PMU_APB], 0x00d4, &pd4);
++	regmap_read(g->rmap[GRMAP_PMU_APB], 0x0100, &p100);
++	regmap_read(g->rmap[GRMAP_PUB_APB], 0x30a0, &pub30a0);
++	regmap_read(g->rmap[GRMAP_ANLG_PHY_G6], 0x0028, &g6_28);
++
++	return sysfs_emit(buf,
++		"aon_apb:  0x0578=0x%08x 0x057c=0x%08x\n"
++		"pmu_apb:  0x00b0=0x%08x 0x00cc=0x%08x 0x00d4=0x%08x 0x0100=0x%08x\n"
++		"pub_apb:  0x30a0=0x%08x\n"
++		"phy_g6:   0x0028=0x%08x\n",
++		a578, a57c, pb0, pcc, pd4, p100, pub30a0, g6_28);
++}
++static DEVICE_ATTR_RO(regs);
++
++static ssize_t open_sbuf_store(struct device *dev,
++			       struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++
++	if (!READ_ONCE(g->mchan))
++		return -ENODEV;
++	gnss_queue_tx(g, GNSS_SBUF_CH, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
++	return count;
++}
++static DEVICE_ATTR_WO(open_sbuf);
++
++static ssize_t calibrated_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", g->calibrated ? 1 : 0);
++}
++
++static ssize_t calibrated_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct ai35g_gnss *g = dev_get_drvdata(dev);
++	bool val;
++	int ret;
++
++	ret = kstrtobool(buf, &val);
++	if (ret)
++		return ret;
++	mutex_lock(&g->lock);
++	g->calibrated = val;
++	mutex_unlock(&g->lock);
++	return count;
++}
++static DEVICE_ATTR_RW(calibrated);
++
++static struct attribute *ai35g_gnss_attrs[] = {
++	&dev_attr_power_state.attr,
++	&dev_attr_calibrated.attr,
++	&dev_attr_firmware.attr,
++	&dev_attr_status.attr,
++	&dev_attr_regs.attr,
++	&dev_attr_open_sbuf.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(ai35g_gnss);
++
++static int ai35g_gnss_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *np = dev->of_node;
++	struct ai35g_gnss *g;
++	struct resource res;
++	int ret;
++
++	g = devm_kzalloc(dev, sizeof(*g), GFP_KERNEL);
++	if (!g)
++		return -ENOMEM;
++
++	g->dev = dev;
++	mutex_init(&g->lock);
++	mutex_init(&g->tx_lock);
++	mutex_init(&g->rx_lock);
++	spin_lock_init(&g->rx_fifo_lock);
++	spin_lock_init(&g->tx_fifo_lock);
++	INIT_KFIFO(g->rx_fifo);
++	INIT_KFIFO(g->tx_fifo);
++	INIT_WORK(&g->rx_work, gnss_rx_work_fn);
++	INIT_WORK(&g->tx_work, gnss_tx_work_fn);
++	init_waitqueue_head(&g->rx_wq);
++	strscpy(g->fw_name, "gpsgl.bin", sizeof(g->fw_name));
++	platform_set_drvdata(pdev, g);
++
++	ret = of_address_to_resource(np, 0, &res);
++	if (ret)
++		return ret;
++	g->mem_size = resource_size(&res);
++	if (g->mem_size < GNSS_MEM_MIN_SIZE)
++		return -EINVAL;
++
++	g->mem = devm_ioremap(dev, res.start, g->mem_size);
++	if (!g->mem)
++		return -ENOMEM;
++	g->smem = g->mem + GNSS_SIPC_SMEM_OFF;
++
++	g->rmap[GRMAP_AON_APB] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-ap-apb");
++	if (IS_ERR(g->rmap[GRMAP_AON_APB]))
++		return PTR_ERR(g->rmap[GRMAP_AON_APB]);
++	g->rmap[GRMAP_PMU_APB] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-ap-pmu");
++	if (IS_ERR(g->rmap[GRMAP_PMU_APB]))
++		return PTR_ERR(g->rmap[GRMAP_PMU_APB]);
++	g->rmap[GRMAP_PUB_APB] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-ap-pub-apb");
++	if (IS_ERR(g->rmap[GRMAP_PUB_APB]))
++		return PTR_ERR(g->rmap[GRMAP_PUB_APB]);
++	g->rmap[GRMAP_ANLG_WRAP_WCN] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-anlg-wrap-wcn");
++	if (IS_ERR(g->rmap[GRMAP_ANLG_WRAP_WCN]))
++		return PTR_ERR(g->rmap[GRMAP_ANLG_WRAP_WCN]);
++	g->rmap[GRMAP_ANLG_PHY_G6] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-anlg-phy-g6");
++	if (IS_ERR(g->rmap[GRMAP_ANLG_PHY_G6]))
++		return PTR_ERR(g->rmap[GRMAP_ANLG_PHY_G6]);
++
++	ret = gnss_parse_seq(np, "sprd,ctrl", g->ctrl, GNSS_REG_MAX, &g->ctrl_nr);
++	if (ret)
++		return ret;
++	ret = gnss_parse_seq(np, "sprd,ctrl-shutdown", g->shut,
++			     GNSS_SHUTDOWN_MAX, &g->shut_nr);
++	if (ret)
++		return ret;
++
++	g->mcl.dev = dev;
++	g->mcl.rx_callback = gnss_mbox_rx_cb;
++	g->mcl.tx_done = gnss_mbox_tx_done;
++	g->mcl.tx_block = true;
++	g->mcl.tx_tout = 200;
++
++	g->mdev.minor = MISC_DYNAMIC_MINOR;
++	g->mdev.name = "sttygnss0";
++	g->mdev.fops = &gnss_fops;
++	g->mdev.parent = dev;
++	ret = misc_register(&g->mdev);
++	if (ret)
++		return ret;
++	g->mdev_registered = true;
++
++	g_gnss = g;
++	dev_info(dev, "ai35g_gnss ready (inert, fw=%s, /dev/sttygnss0, mem=%pa+%pa)\n",
++		 g->fw_name, &res.start, &g->mem_size);
++	return 0;
++}
++
++static void ai35g_gnss_remove(struct platform_device *pdev)
++{
++	struct ai35g_gnss *g = platform_get_drvdata(pdev);
++
++	if (g_gnss == g)
++		g_gnss = NULL;
++
++	if (g->mdev_registered)
++		misc_deregister(&g->mdev);
++	mutex_lock(&g->lock);
++	if (READ_ONCE(g->powered) || g->shared_held || READ_ONCE(g->mchan))
++		gnss_power_down_locked(g);
++	mutex_unlock(&g->lock);
++}
++
++static const struct of_device_id ai35g_gnss_of_match[] = {
++	{ .compatible = "sprd,integrate_gnss" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ai35g_gnss_of_match);
++
++static struct platform_driver ai35g_gnss_driver = {
++	.driver = {
++		.name = "ai35g-gnss",
++		.of_match_table = ai35g_gnss_of_match,
++		.dev_groups = ai35g_gnss_groups,
++	},
++	.probe = ai35g_gnss_probe,
++	.remove = ai35g_gnss_remove,
++};
++module_platform_driver(ai35g_gnss_driver);
++
++MODULE_DESCRIPTION("Minimal SharkLE integrated GE2 GNSS driver for AI35G (SC9832E)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/ai35g_wcn.h b/drivers/misc/ai35g_wcn.h
+index 074863e02..af1cdd290 100644
+--- a/drivers/misc/ai35g_wcn.h
++++ b/drivers/misc/ai35g_wcn.h
+@@ -57,6 +57,15 @@ struct ai35g_swcnblk_desc {
+ 	u32 idx;
+ };
+ 
++/* Shared WCN power/ID helpers exported by ai35g_wcn_boot.c */
++int ai35g_wcn_shared_power_get(struct device *caller);
++void ai35g_wcn_shared_power_put(struct device *caller);
++int ai35g_wcn_shared_power_users(void);
++bool ai35g_wcn_btwf_is_powered(void);
++int ai35g_wcn_get_chip_ids(u32 *id0, u32 *id1);
++int ai35g_wcn_set_gnss_info(u32 cali_cp_addr, bool include_gnss);
++int ai35g_gnss_run_initial_cali(void);
++
+ int ai35g_sipc_init(struct device *dev);
+ void ai35g_sipc_remove(void);
+ void ai35g_sipc_prepare_boot(void);
+diff --git a/drivers/misc/ai35g_wcn_boot.c b/drivers/misc/ai35g_wcn_boot.c
+index ea6d31d5e..e49fe88a3 100644
+--- a/drivers/misc/ai35g_wcn_boot.c
++++ b/drivers/misc/ai35g_wcn_boot.c
+@@ -44,6 +44,7 @@
+ #define MARLIN_CP_INIT_FAILED_MAGIC	0x88888888
+ #define WIFI_CALI_FLAG_VALUE		0xefeffefe
+ #define WCN_NO_GNSS_VAL			0xab520
++#define WCN_GNSS_CALI_FLAG_CP_ADDR	0x00450028U
+ 
+ #define WCN_VDDCON_WORK_UV		1200000
+ #define WCN_VDDWIFIPA_WORK_UV		3000000
+@@ -91,13 +92,18 @@ struct ai35g_wcn {
+ 	u32 version_id;
+ 	u32 aon_chip_id;
+ 	bool powered;
+-	bool vddwcn_on;
++	bool shared_held;
+ 	bool vddwifipa_on;
+-	bool sys_domain_on;
+ 	bool auto_success;
+ 	bool include_gnss;
+ };
+ 
++static struct ai35g_wcn *g_btwf;
++static DEFINE_MUTEX(g_shared_lock);
++static int g_shared_users;
++static bool g_vddwcn_on;
++static bool g_sys_domain_on;
++
+ static int wcn_parse_seq(struct device_node *np, const char *prefix,
+ 			 struct wcn_ctrl_seq *seq, u32 max_nr, u32 *out_nr)
+ {
+@@ -210,8 +216,136 @@ static void wcn_power_domain_set(struct ai35g_wcn *w, bool power_down)
+ 		regmap_write(w->rmap[RMAP_PMU_APB], 0x2100, BIT(24));
+ 		regmap_write(w->rmap[RMAP_PMU_APB], 0x2100, BIT(25));
+ 	}
+-	w->sys_domain_on = !power_down;
++	g_sys_domain_on = !power_down;
++}
++
++int ai35g_wcn_shared_power_get(struct device *caller)
++{
++	struct ai35g_wcn *w;
++	int ret = 0;
++
++	mutex_lock(&g_shared_lock);
++	w = g_btwf;
++	if (!w) {
++		mutex_unlock(&g_shared_lock);
++		return -EPROBE_DEFER;
++	}
++	if (g_shared_users == 0) {
++		ret = regulator_set_voltage(w->vddwcn, WCN_VDDCON_WORK_UV,
++					    WCN_VDDCON_WORK_UV);
++		if (ret)
++			dev_warn(w->dev, "vddwcn set_voltage(%d) failed: %d\n",
++				 WCN_VDDCON_WORK_UV, ret);
++
++		ret = regulator_enable(w->vddwcn);
++		if (ret) {
++			dev_err(w->dev, "vddwcn enable failed: %d\n", ret);
++			mutex_unlock(&g_shared_lock);
++			return ret;
++		}
++		g_vddwcn_on = true;
++		wcn_sys_ctrl_26m(w, true);
++		/* ASIC requirement: >= 1ms (vendor uses 10-30ms) before wifipa/boot */
++		usleep_range(15000, 25000);
++		wcn_power_domain_set(w, false);
++	}
++	g_shared_users++;
++	dev_info(w->dev, "shared WCN power get by %s -> users=%d\n",
++		 caller ? dev_name(caller) : "?", g_shared_users);
++	mutex_unlock(&g_shared_lock);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_wcn_shared_power_get);
++
++void ai35g_wcn_shared_power_put(struct device *caller)
++{
++	struct ai35g_wcn *w;
++
++	mutex_lock(&g_shared_lock);
++	w = g_btwf;
++	if (!w || g_shared_users <= 0) {
++		WARN_ON(g_shared_users <= 0);
++		mutex_unlock(&g_shared_lock);
++		return;
++	}
++	g_shared_users--;
++	if (g_shared_users == 0) {
++		if (g_sys_domain_on)
++			wcn_power_domain_set(w, true);
++		if (g_vddwcn_on) {
++			wcn_sys_ctrl_26m(w, false);
++			regulator_disable(w->vddwcn);
++			g_vddwcn_on = false;
++		}
++	}
++	dev_info(w->dev, "shared WCN power put by %s -> users=%d\n",
++		 caller ? dev_name(caller) : "?", g_shared_users);
++	mutex_unlock(&g_shared_lock);
++}
++EXPORT_SYMBOL_GPL(ai35g_wcn_shared_power_put);
++
++int ai35g_wcn_shared_power_users(void)
++{
++	int n;
++
++	mutex_lock(&g_shared_lock);
++	n = g_shared_users;
++	mutex_unlock(&g_shared_lock);
++	return n;
++}
++EXPORT_SYMBOL_GPL(ai35g_wcn_shared_power_users);
++
++bool ai35g_wcn_btwf_is_powered(void)
++{
++	struct ai35g_wcn *w;
++
++	mutex_lock(&g_shared_lock);
++	w = g_btwf;
++	mutex_unlock(&g_shared_lock);
++	return w && READ_ONCE(w->powered);
+ }
++EXPORT_SYMBOL_GPL(ai35g_wcn_btwf_is_powered);
++
++int ai35g_wcn_get_chip_ids(u32 *id0, u32 *id1)
++{
++	struct ai35g_wcn *w;
++
++	mutex_lock(&g_shared_lock);
++	w = g_btwf;
++	if (!w) {
++		mutex_unlock(&g_shared_lock);
++		return -EPROBE_DEFER;
++	}
++	if (id0)
++		*id0 = w->chip_id0;
++	if (id1)
++		*id1 = w->chip_id1;
++	mutex_unlock(&g_shared_lock);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_wcn_get_chip_ids);
++
++int ai35g_wcn_set_gnss_info(u32 cali_cp_addr, bool include_gnss)
++{
++	struct ai35g_wcn *w;
++
++	mutex_lock(&g_shared_lock);
++	w = g_btwf;
++	if (!w) {
++		mutex_unlock(&g_shared_lock);
++		return -EPROBE_DEFER;
++	}
++	if (w->include_gnss != include_gnss ||
++	    readl(w->mem + WCN_GNSS_FLAG_OFF) != cali_cp_addr) {
++		w->include_gnss = include_gnss;
++		writel(include_gnss ? 0 : WCN_NO_GNSS_VAL, w->mem + WCN_INCLUDE_GNSS_OFF);
++		writel(cali_cp_addr, w->mem + WCN_GNSS_FLAG_OFF);
++		wmb();
++	}
++	mutex_unlock(&g_shared_lock);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_wcn_set_gnss_info);
+ 
+ static int wcn_load_fw(struct ai35g_wcn *w)
+ {
+@@ -234,6 +368,7 @@ static int wcn_load_fw(struct ai35g_wcn *w)
+ 	writel(MARLIN_CP_INIT_START_MAGIC, w->mem + WCN_INIT_STATUS_OFF);
+ 	writel(0, w->mem + WCN_LOOPCHECK_CNT_OFF);
+ 	writel(w->include_gnss ? 0 : WCN_NO_GNSS_VAL, w->mem + WCN_INCLUDE_GNSS_OFF);
++	writel(w->include_gnss ? WCN_GNSS_CALI_FLAG_CP_ADDR : 0, w->mem + WCN_GNSS_FLAG_OFF);
+ 	writel(0, w->mem + WCN_CP2_SLEEP_STS_OFF);
+ 	writel(0, w->mem + WCN_SLEEP_FLAG_OFF);
+ 	writel(0, w->mem + WCN_WIFI_CALI_FLAG_OFF);
+@@ -265,19 +400,16 @@ static void wcn_power_down_locked(struct ai35g_wcn *w)
+ {
+ 	ai35g_sipc_on_power_off();
+ 	wcn_run_seq(w, "shut", w->shut, w->shut_nr);
+-	if (w->sys_domain_on)
+-		wcn_power_domain_set(w, true);
+ 	if (w->vddwifipa_on) {
+ 		regulator_disable(w->vddwifipa);
+ 		w->vddwifipa_on = false;
+ 	}
+ 	usleep_range(10000, 20000);
+-	if (w->vddwcn_on) {
+-		wcn_sys_ctrl_26m(w, false);
+-		regulator_disable(w->vddwcn);
+-		w->vddwcn_on = false;
++	if (w->shared_held) {
++		ai35g_wcn_shared_power_put(w->dev);
++		w->shared_held = false;
+ 	}
+-	w->powered = false;
++	WRITE_ONCE(w->powered, false);
+ 	dev_info(w->dev, "CP2 powered off\n");
+ }
+ 
+@@ -289,26 +421,24 @@ static int wcn_power_up_locked(struct ai35g_wcn *w)
+ 	if (w->powered)
+ 		return 0;
+ 
++	/* Match stock SharkLE boot order: run one-time GNSS cali BEFORE BTWF
++	 * boots so GNSS calibration never clobbers an active Wi-Fi/BT RF state.
++	 * GNSS is immediately powered back off (zero idle drain).
++	 */
++	if (w->include_gnss) {
++		ret = ai35g_gnss_run_initial_cali();
++		if (ret)
++			dev_warn(w->dev, "pre-BTWF GNSS cali failed (%d), continuing\n", ret);
++	}
++
+ 	ret = wcn_load_fw(w);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regulator_set_voltage(w->vddwcn, WCN_VDDCON_WORK_UV,
+-				    WCN_VDDCON_WORK_UV);
++	ret = ai35g_wcn_shared_power_get(w->dev);
+ 	if (ret)
+-		dev_warn(w->dev, "vddwcn set_voltage(%d) failed: %d\n",
+-			 WCN_VDDCON_WORK_UV, ret);
+-
+-	ret = regulator_enable(w->vddwcn);
+-	if (ret) {
+-		dev_err(w->dev, "vddwcn enable failed: %d\n", ret);
+ 		return ret;
+-	}
+-	w->vddwcn_on = true;
+-	wcn_sys_ctrl_26m(w, true);
+-
+-	/* ASIC requirement: >= 1ms (vendor uses 10-30ms) between vddcon and wifipa */
+-	usleep_range(15000, 25000);
++	w->shared_held = true;
+ 
+ 	if (w->aon_chip_id == AON_CHIP_ID_AA) {
+ 		ret = regulator_set_voltage(w->vddwifipa, WCN_VDDWIFIPA_WORK_UV,
+@@ -324,9 +454,8 @@ static int wcn_power_up_locked(struct ai35g_wcn *w)
+ 	w->vddwifipa_on = true;
+ 
+ 	ai35g_sipc_prepare_boot();
+-	wcn_power_domain_set(w, false);
+ 	wcn_run_seq(w, "ctrl", w->ctrl, w->ctrl_nr);
+-	w->powered = true;
++	WRITE_ONCE(w->powered, true);
+ 
+ 	for (i = 0; i < WCN_POLL_COUNT; i++) {
+ 		val = readl(w->mem + WCN_INIT_STATUS_OFF);
+@@ -530,6 +659,15 @@ static int ai35g_wcn_probe(struct platform_device *pdev)
+ 	w->dev = dev;
+ 	mutex_init(&w->lock);
+ 	w->auto_success = true;
++	{
++		struct device_node *gnss_np;
++
++		gnss_np = of_find_compatible_node(NULL, NULL, "sprd,integrate_gnss");
++		if (gnss_np) {
++			w->include_gnss = of_device_is_available(gnss_np);
++			of_node_put(gnss_np);
++		}
++	}
+ 	platform_set_drvdata(pdev, w);
+ 
+ 	ret = of_address_to_resource(np, 0, &res);
+@@ -585,6 +723,10 @@ static int ai35g_wcn_probe(struct platform_device *pdev)
+ 	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_VERSION_ID, &w->version_id);
+ 	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_CHIP_ID, &w->aon_chip_id);
+ 
++	mutex_lock(&g_shared_lock);
++	g_btwf = w;
++	mutex_unlock(&g_shared_lock);
++
+ 	dev_info(dev, "ai35g_wcn_boot ready (inert): id=0x%08x ver=0x%08x chip=0x%08x/0x%08x mem=%pa+%pa\n",
+ 		 w->aon_chip_id, w->version_id, w->chip_id0, w->chip_id1,
+ 		 &res.start, &w->mem_size);
+@@ -596,9 +738,13 @@ static void ai35g_wcn_remove(struct platform_device *pdev)
+ 	struct ai35g_wcn *w = platform_get_drvdata(pdev);
+ 
+ 	mutex_lock(&w->lock);
+-	if (w->powered || w->vddwcn_on || w->vddwifipa_on)
++	if (w->powered || w->shared_held || w->vddwifipa_on)
+ 		wcn_power_down_locked(w);
+ 	mutex_unlock(&w->lock);
++	mutex_lock(&g_shared_lock);
++	if (g_btwf == w)
++		g_btwf = NULL;
++	mutex_unlock(&g_shared_lock);
+ 	ai35g_sipc_remove();
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,147 @@
+Upstream-Status: Pending
+
+diff --git a/lipstick/src/compositor/lipstickcompositor.cpp b/lipstick/src/compositor/lipstickcompositor.cpp
+index 29d76a5..c887dc0 100644
+--- a/lipstick/src/compositor/lipstickcompositor.cpp
++++ b/lipstick/src/compositor/lipstickcompositor.cpp
+@@ -16,6 +16,7 @@
+ #include <QWaylandSeat>
+ #include <QDesktopServices>
+ #include <QClipboard>
++#include <QEvent>
+ #include <QSettings>
+ #include <QMimeData>
+ #include <QtGui/qpa/qplatformnativeinterface.h>
+@@ -69,6 +70,7 @@ LipstickCompositor::LipstickCompositor()
+     , m_ambientModeEnabled(false)
+     , m_ambientAlarmFd(-1)
+     , m_ambientAlarmNotifier(nullptr)
++    , m_ambientFrozen(false)
+ {
+     m_window = new QQuickWindow();
+     m_window->setColor(Qt::black);
+@@ -112,6 +114,13 @@ LipstickCompositor::LipstickCompositor()
+ 
+     connect(QGuiApplication::clipboard(), SIGNAL(dataChanged()), SLOT(clipboardDataChanged()));
+ 
++    m_window->installEventFilter(this);
++    m_ambientFreezeTimer.setSingleShot(true);
++    m_ambientFreezeTimer.setInterval(450);
++    connect(&m_ambientFreezeTimer, &QTimer::timeout, this, [this]() {
++        if (m_currentDisplayState == QMceDisplay::DisplayOff && m_ambientModeEnabled)
++            m_ambientFrozen = true;
++    });
+     initializeAmbientAlarm();
+ 
+     QTimer::singleShot(0, this, SLOT(initialize()));
+@@ -593,7 +602,10 @@ void LipstickCompositor::reactOnDisplayStateChanges(QMceDisplay::State state)
+     }
+ 
+     if (state == QMceDisplay::DisplayOn) {
++        m_ambientFreezeTimer.stop();
++        m_ambientFrozen = false;
+         m_window->setVisible(true);
++        m_window->requestUpdate();
+         emit displayOn();
+     } else if (state == QMceDisplay::DisplayOff) {
+         QCoreApplication::postEvent(this, new QTouchEvent(QEvent::TouchCancel));
+@@ -630,9 +642,22 @@ void LipstickCompositor::clipboardDataChanged()
+         overrideSelection(const_cast<QMimeData *>(mimeData));
+ }
+ 
++static bool hasNativeAmbient()
++{
++    return QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("AmbientSupported") != nullptr;
++}
++
++bool LipstickCompositor::eventFilter(QObject *obj, QEvent *event)
++{
++    if (obj == m_window && m_ambientFrozen && event->type() == QEvent::UpdateRequest) {
++        return true;
++    }
++    return QWaylandCompositor::eventFilter(obj, event);
++}
++
+ bool LipstickCompositor::ambientSupported() const
+ {
+-    return QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("AmbientSupported");
++    return hasNativeAmbient() || qEnvironmentVariableIntValue("LIPSTICK_DRM_AMBIENT") != 0;
+ }
+ 
+ void LipstickCompositor::setAmbientEnabled(bool enabled)
+@@ -647,10 +672,15 @@ void LipstickCompositor::setAmbientEnabled(bool enabled)
+ 
+     m_ambientModeEnabled = enabled;
+     if (m_ambientModeEnabled) {
+-        QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("AmbientEnable");
++        if (hasNativeAmbient())
++            QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("AmbientEnable");
+     } else {
+-        QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("AmbientDisable");
++        if (hasNativeAmbient())
++            QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("AmbientDisable");
++        m_ambientFreezeTimer.stop();
++        m_ambientFrozen = false;
+         cancelAmbientUpdates();
++        m_window->requestUpdate();
+     }
+     emit ambientEnabledChanged();
+ 
+@@ -765,8 +795,15 @@ void LipstickCompositor::setUpdatesEnabled(bool enabled, bool inAmbientMode)
+                 m_onUpdatesDisabledUnfocusedWindowId = topmostWindow->windowId();
+                 clearKeyboardFocus();
+             }
+-            m_window->hide();
+-            if (m_window->handle() && !inAmbientMode) {
++            if (!inAmbientMode || hasNativeAmbient()) {
++                m_ambientFreezeTimer.stop();
++                m_ambientFrozen = false;
++                m_window->hide();
++            } else {
++                // Keep CRTC/CO5300 GRAM alive, finish fade/minute draw, then swallow UpdateRequest.
++                m_ambientFreezeTimer.start();
++            }
++            if (m_window->handle() && !inAmbientMode && hasNativeAmbient()) {
+                 QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("DisplayOff");
+             }
+             // trigger frame callbacks which are pending already at this time
+@@ -774,14 +811,17 @@ void LipstickCompositor::setUpdatesEnabled(bool enabled, bool inAmbientMode)
+ 
+             scheduleAmbientUpdate();
+         } else {
++            m_ambientFreezeTimer.stop();
++            m_ambientFrozen = false;
+             if (!inAmbientMode) {
+                 cancelAmbientUpdates();
+             }
+-            if (m_window->handle() && !inAmbientMode) {
++            if (m_window->handle() && !inAmbientMode && hasNativeAmbient()) {
+                 QGuiApplication::platformNativeInterface()->nativeResourceForIntegration("DisplayOn");
+             }
+             emit displayAboutToBeOn();
+             m_window->showFullScreen();
++            m_window->requestUpdate();
+             if (m_onUpdatesDisabledUnfocusedWindowId > 0) {
+                 if (!LipstickSettings::instance()->lockscreenVisible()) {
+                     LipstickCompositorWindow *topmostWindow = qobject_cast<LipstickCompositorWindow *>(windowForId(topmostWindowId()));
+diff --git a/lipstick/src/compositor/lipstickcompositor.h b/lipstick/src/compositor/lipstickcompositor.h
+index 4b3b101..1b68153 100644
+--- a/lipstick/src/compositor/lipstickcompositor.h
++++ b/lipstick/src/compositor/lipstickcompositor.h
+@@ -118,6 +118,7 @@ public:
+ 
+ protected:
+     void timerEvent(QTimerEvent *e) Q_DECL_OVERRIDE;
++    bool eventFilter(QObject *obj, QEvent *event) Q_DECL_OVERRIDE;
+ 
+ signals:
+     void windowAdded(QObject *window);
+@@ -234,6 +235,8 @@ private:
+     QSocketNotifier *m_ambientAlarmNotifier;
+     int m_ambientWakeupFd = -1;
+     QTimer m_ambientWakeupTimeout;
++    bool m_ambientFrozen;
++    QTimer m_ambientFreezeTimer;
+ };
+ 
+ #endif // LIPSTICKCOMPOSITOR_H

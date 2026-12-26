@@ -1,0 +1,3308 @@
+From 4882a9bcbaaa2d9a36a479afd7a21cae6d5eddf9 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:17:14 +0000
+Subject: [PATCH 19/23] ai35g: native Marlin2 WCN bootstrap, SIPC, Bluetooth
+ HCI (hci0), Wi-Fi (wlan0), and DTS power/timer nodes
+
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts |   88 +-
+ drivers/misc/Kconfig                       |    7 +
+ drivers/misc/Makefile                      |    1 +
+ drivers/misc/ai35g_bt_hci.c                |  324 ++++++
+ drivers/misc/ai35g_wcn.h                   |   82 ++
+ drivers/misc/ai35g_wcn_boot.c              |  623 +++++++++++
+ drivers/misc/ai35g_wcn_sipc.c              |  958 +++++++++++++++++
+ drivers/misc/ai35g_wifi.c                  | 1104 ++++++++++++++++++++
+ 8 files changed, 3186 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/misc/ai35g_bt_hci.c
+ create mode 100644 drivers/misc/ai35g_wcn.h
+ create mode 100644 drivers/misc/ai35g_wcn_boot.c
+ create mode 100644 drivers/misc/ai35g_wcn_sipc.c
+ create mode 100644 drivers/misc/ai35g_wifi.c
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index 0dd9df00e..5011314e9 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -117,7 +117,7 @@ chosen {
+ 		#size-cells = <2>;
+ 		ranges;
+ 		stdout-path = "serial1:115200n8";
+-		bootargs = "earlycon=sprd_serial,0x70100000,115200n8 console=ttyS1,115200n8";
++		bootargs = "earlycon=sprd_serial,0x70100000,115200n8 console=ttyS1,115200n8 mem_sleep_default=s2idle";
+ 
+ 	};
+ 
+@@ -204,6 +204,7 @@ touchscreen@5a {
+ 		touchscreen-size-x = <412>;
+ 		touchscreen-size-y = <502>;
+ 		hynitron,max-touch-number = <5>;
++		wakeup-source;
+ 	};
+ };
+ 
+@@ -231,6 +232,27 @@ fgu@a00 {
+ 		compatible = "sprd,sc2721-fgu";
+ 		reg = <0xa00>;
+ 	};
++
++	regulators {
++		vddcon: LDO_VDDCON {
++			regulator-name = "vddcon";
++			regulator-min-microvolt = <1106250>;
++			regulator-max-microvolt = <1600000>;
++		};
++
++		vddwifipa: LDO_VDDWIFIPA {
++			regulator-name = "vddwifipa";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <3750000>;
++		};
++
++		/* Unused dual-SIM2 LDO: register without always-on so late cleanup powers it off */
++		vddsim2: LDO_VDDSIM2 {
++			regulator-name = "vddsim2";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <3750000>;
++		};
++	};
+ };
+ 
+ / {
+@@ -286,16 +308,30 @@ &dsi_out {
+ 	remote-endpoint = <&panel_in>;
+ };
+ 
++&pd_gpu {
++	sprd,save-reg = <0x60100004>;
++};
++
+ &gpu_clk {
++	/delete-property/ power-domains;
+ 	status = "okay";
+ };
+ 
+ &gpu {
++	compatible = "sprd,sc9832e-mali", "arm,mali-t820";
+ 	mali-supply = <&vddcore>;
+ 	status = "okay";
+ };
+ 
+ &soc {
++	/* 32 kHz AON hardware broadcast timer (replaces software bc_hrtimer so all 4 CPUs enter core_pd) */
++	timer@40050000 {
++		compatible = "sprd,sc9860-timer";
++		reg = <0x0 0x40050000 0x0 0x20>;
++		interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&ext_32k>;
++	};
++
+ 	gpu_thm: thermal-sensor@402f0000 {
+ 		compatible = "sprd,r2p0-thm";
+ 		reg = <0x0 0x402f0000 0x0 0x100>;
+@@ -317,6 +353,56 @@ cpu_thm: thermal-sensor@40300000 {
+ 		sprd,cal-b = <71290>;
+ 		sprd,temp-offset = <0x38>;
+ 	};
++
++	pub_apb_regs: syscon@300e0000 {
++		compatible = "sprd,sys-pub-apb", "syscon";
++		reg = <0x0 0x300e0000 0x0 0x10000>;
++	};
++
++	anlg_wrap_wcn_regs: syscon@40440000 {
++		compatible = "sprd,anlg_wrap_wcn", "syscon";
++		reg = <0x0 0x40440000 0x0 0x10000>;
++	};
++
++	mailbox: mailbox@400a0000 {
++		compatible = "sprd,sc9860-mailbox";
++		reg = <0x0 0x400a0000 0x0 0x8000>,
++		      <0x0 0x400a8000 0x0 0x8000>;
++		clocks = <&aonapb_gate CLK_MBOX_EB>;
++		clock-names = "enable";
++		interrupts = <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "inbox", "outbox";
++		#mbox-cells = <1>;
++	};
++};
++
++/ {
++	cpwcn_btwf: wcn@88000000 {
++		compatible = "sprd,integrate_marlin";
++		sprd,name = "wcn_btwf";
++		reg = <0x0 0x88000000 0x0 0x180000>;
++		sprd,syscon-ap-apb = <&aon_apb_regs>;
++		sprd,syscon-ap-pmu = <&pmu_apb_regs>;
++		sprd,syscon-ap-pub-apb = <&pub_apb_regs>;
++		sprd,syscon-anlg-wrap-wcn = <&anlg_wrap_wcn_regs>;
++		sprd,syscon-anlg-phy-g6 = <&anlg_phy_g6_regs>;
++		sprd,ctrl-reg = <0x1578 0x30a0 0x2100 0x20cc 0x20b0 0x157c>;
++		sprd,ctrl-mask = <0x3000000 0xffff 0x3000000 0x80000 0x600 0x80>;
++		sprd,ctrl-value = <0x0 0x808 0x3000000 0x80000 0x600 0x80>;
++		sprd,ctrl-rw-offset = <0x1000 0x0 0x2000 0x2000 0x2000 0x1000>;
++		sprd,ctrl-us-delay = <10 10 10 10 10 10>;
++		sprd,ctrl-type = <0 2 1 1 1 0>;
++		sprd,ctrl-shutdown-reg = <0x257c 0x10b0>;
++		sprd,ctrl-shutdown-mask = <0x80 0x400>;
++		sprd,ctrl-shutdown-value = <0x80 0x400>;
++		sprd,ctrl-shutdown-rw-offset = <0x2000 0x1000>;
++		sprd,ctrl-shutdown-us-delay = <10 10>;
++		sprd,ctrl-shutdown-type = <0 1>;
++		vddwcn-supply = <&vddcon>;
++		vddwifipa-supply = <&vddwifipa>;
++		mboxes = <&mailbox 5>;
++	};
+ };
+ 
+ / {
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index c40e89cc5..443a3d882 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -601,4 +601,11 @@ source "drivers/misc/keba/Kconfig"
+ source "drivers/misc/amd-sbi/Kconfig"
+ source "drivers/misc/rp1/Kconfig"
+ source "drivers/misc/issei/Kconfig"
++config AI35G_WCN_BOOT
++	tristate "AI35G SC9832E Marlin2 WCN bootstrap driver"
++	depends on OF && MFD_SYSCON && REGULATOR
++	help
++	  Minimal sysfs-triggered bootstrap driver for integrated Marlin2
++	  Wi-Fi/Bluetooth CP2 on Microwear ULTRA Ai 3 5G (SC9832E).
++
+ endmenu
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index 7cc3d615d..b88a95ea5 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -72,3 +72,4 @@ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_INTEL_SSEI)	+= issei/
+ obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
++obj-$(CONFIG_AI35G_WCN_BOOT)	+= ai35g_wcn_boot.o ai35g_wcn_sipc.o ai35g_bt_hci.o ai35g_wifi.o
+diff --git a/drivers/misc/ai35g_bt_hci.c b/drivers/misc/ai35g_bt_hci.c
+new file mode 100644
+index 000000000..29ebaa9bc
+--- /dev/null
++++ b/drivers/misc/ai35g_bt_hci.c
+@@ -0,0 +1,324 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Native Bluetooth HCI driver for UNISOC Marlin2 integrated CP2
++ * over SIPC sbuf (ch=4, tx_bufid=11, rx_bufid=10, standard H4 framing).
++ *
++ * Automatically sends the 218-byte vendor PSKEY preload command (0xFCA0)
++ * in hdev->setup once per CP2 boot, with a persistent locally-administered
++ * BD_ADDR derived from androidboot.serialno.
++ */
++
++#include <linux/init.h>
++#include <linux/mutex.h>
++#include <linux/skbuff.h>
++#include <linux/string.h>
++#include <linux/workqueue.h>
++#include <net/bluetooth/bluetooth.h>
++#include <net/bluetooth/hci_core.h>
++
++#include "ai35g_wcn.h"
++
++#define AI35G_HCI_OP_PSKEY	0xFCA0
++#define AI35G_PSKEY_BDADDR_OFF	76
++
++/*
++ * Exact 218-byte Sharkle/Marlin2 BT PSKEY payload extracted from
++ * libbt-vendor.so (sharkle_pskey_preload).
++ * NOTE: bytes 108..111 (g_PrintLevel) MUST remain 0xFFFFFFFF; wcnmodem
++ * asserts on it in sys_comm.c line 60.
++ */
++static const u8 ai35g_bt_pskey_tpl[218] = {
++	0x00, 0x01, 0x01, 0x01, 0x80, 0xba, 0x8c, 0x01, 0x00, 0x1f, 0x00, 0x00,
++	0x1e, 0x00, 0x00, 0x00, 0x00, 0xf6, 0x00, 0x00, 0x00, 0xd0, 0x00, 0x00,
++	0x00, 0xaa, 0x00, 0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x44, 0x00, 0x00,
++	0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x15, 0x28, 0x00, 0x00, 0x15, 0x21,
++	0x00, 0x00, 0x15, 0x1c, 0x00, 0x00, 0x15, 0x14, 0x00, 0x00, 0x15, 0x0e,
++	0xff, 0xff, 0x8d, 0xfe, 0xdb, 0x7d, 0x7b, 0x87, 0xff, 0xa7, 0xff, 0x7f,
++	0x00, 0xe0, 0xf7, 0x3e, 0x6d, 0x6d, 0x8e, 0x8e, 0x8f, 0x8f, 0x00, 0x01,
++	0x05, 0x0e, 0x7c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x66, 0x00, 0xf9, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x45, 0x0a,
++	0x30, 0x00, 0x3f, 0x00, 0xec, 0x01, 0x00, 0x00, 0x26, 0x00, 0xff, 0xff,
++	0x00, 0x00, 0x15, 0x07, 0x00, 0x00, 0x15, 0x08, 0x00, 0x00, 0x15, 0x0a,
++	0x00, 0x00, 0x15, 0x0b, 0x00, 0x00, 0x15, 0x0a, 0x00, 0x00, 0x15, 0x0b,
++	0x00, 0x00, 0x15, 0x0b, 0x00, 0x00, 0x15, 0x0b, 0x00, 0x00, 0x15, 0x09,
++	0x00, 0x00, 0x15, 0x0b, 0x00, 0x00, 0x15, 0x0d, 0x00, 0x00, 0x15, 0x0e,
++	0x00, 0x00, 0x15, 0x0d, 0x00, 0x00, 0x15, 0x0e, 0x00, 0x00, 0x15, 0x0e,
++	0x00, 0x00, 0x15, 0x0e, 0xff, 0xff, 0x00, 0x00, 0x15, 0x14, 0x15, 0x15,
++	0x15, 0x18, 0x15, 0x1a, 0x15, 0x1a, 0x15, 0x1a, 0x15, 0x19, 0x15, 0x19,
++	0x00, 0x00
++};
++
++struct ai35g_bt {
++	struct hci_dev *hdev;
++	struct work_struct rx_work;
++	struct sk_buff *rx_skb;
++	u8 rx_type;
++	u32 rx_hdr_len;
++	u32 rx_rem;
++	bool registered;
++	bool pskey_sent;
++};
++
++static struct ai35g_bt g_bt;
++static DEFINE_MUTEX(g_bt_lock);
++
++static void ai35g_derive_bdaddr(u8 bdaddr[6])
++{
++	const char *p = strstr(saved_command_line, "androidboot.serialno=");
++	u64 h = 0xcbf29ce484222325ULL;
++	const char *s = p ? p + 21 : "ai35g-default";
++
++	while (*s && *s != ' ' && *s != '\n') {
++		h ^= (u8)*s++;
++		h *= 0x100000001b3ULL;
++	}
++	/* Little-endian BD_ADDR (bdaddr[5] is MSB OUI byte) */
++	bdaddr[0] = (u8)(h & 0xff);
++	bdaddr[1] = (u8)((h >> 8) & 0xff);
++	bdaddr[2] = (u8)((h >> 16) & 0xff);
++	bdaddr[3] = (u8)((h >> 24) & 0xff);
++	bdaddr[4] = (u8)((h >> 32) & 0xff);
++	bdaddr[5] = ((u8)((h >> 40) & 0xff) & 0xfe) | 0x02; /* unicast + LAA */
++}
++
++static void bt_rx_byte_feed(struct ai35g_bt *b, const u8 *buf, int len)
++{
++	int i = 0;
++
++	while (i < len) {
++		if (!b->rx_skb) {
++			u8 pkt_type = buf[i++];
++
++			switch (pkt_type) {
++			case HCI_EVENT_PKT:
++				b->rx_hdr_len = HCI_EVENT_HDR_SIZE;
++				break;
++			case HCI_ACLDATA_PKT:
++				b->rx_hdr_len = HCI_ACL_HDR_SIZE;
++				break;
++			case HCI_SCODATA_PKT:
++				b->rx_hdr_len = HCI_SCO_HDR_SIZE;
++				break;
++			default:
++				bt_dev_warn(b->hdev, "unknown H4 pkt type 0x%02x\n", pkt_type);
++				continue;
++			}
++			b->rx_type = pkt_type;
++			b->rx_rem = b->rx_hdr_len;
++			b->rx_skb = bt_skb_alloc(HCI_MAX_FRAME_SIZE, GFP_KERNEL);
++			if (!b->rx_skb)
++				return;
++			hci_skb_pkt_type(b->rx_skb) = pkt_type;
++			continue;
++		}
++
++		if (b->rx_rem) {
++			int take = min_t(int, b->rx_rem, len - i);
++
++			skb_put_data(b->rx_skb, buf + i, take);
++			i += take;
++			b->rx_rem -= take;
++			if (b->rx_rem)
++				continue;
++
++			if (b->rx_skb->len == b->rx_hdr_len) {
++				u32 dlen = 0;
++
++				switch (b->rx_type) {
++				case HCI_EVENT_PKT:
++					dlen = ((struct hci_event_hdr *)b->rx_skb->data)->plen;
++					break;
++				case HCI_ACLDATA_PKT:
++					dlen = __le16_to_cpu(((struct hci_acl_hdr *)b->rx_skb->data)->dlen);
++					break;
++				case HCI_SCODATA_PKT:
++					dlen = ((struct hci_sco_hdr *)b->rx_skb->data)->dlen;
++					break;
++				}
++				if (dlen > skb_tailroom(b->rx_skb)) {
++					bt_dev_err(b->hdev, "frame too large: %u\n", dlen);
++					kfree_skb(b->rx_skb);
++					b->rx_skb = NULL;
++					continue;
++				}
++				b->rx_rem = dlen;
++			}
++		}
++
++		if (!b->rx_rem) {
++			b->hdev->stat.byte_rx += b->rx_skb->len + 1;
++			if (b->rx_type == HCI_EVENT_PKT)
++				b->hdev->stat.evt_rx++;
++			else if (b->rx_type == HCI_ACLDATA_PKT)
++				b->hdev->stat.acl_rx++;
++			else if (b->rx_type == HCI_SCODATA_PKT)
++				b->hdev->stat.sco_rx++;
++			hci_recv_frame(b->hdev, b->rx_skb);
++			b->rx_skb = NULL;
++		}
++	}
++}
++
++static void bt_rx_work_fn(struct work_struct *work)
++{
++	struct ai35g_bt *b = container_of(work, struct ai35g_bt, rx_work);
++	u8 buf[512];
++	int n;
++
++	if (!b->hdev || !test_bit(HCI_RUNNING, &b->hdev->flags))
++		return;
++	while ((n = ai35g_sbuf_read(AI35G_SMSG_CH_PIPE, AI35G_BT_RX_BUFID,
++				    buf, sizeof(buf))) > 0)
++		bt_rx_byte_feed(b, buf, n);
++}
++
++static void bt_sbuf_rx_cb(void *priv)
++{
++	struct ai35g_bt *b = priv;
++
++	schedule_work(&b->rx_work);
++}
++
++static int ai35g_bt_open(struct hci_dev *hdev)
++{
++	struct ai35g_bt *b = hci_get_drvdata(hdev);
++
++	if (!ai35g_sbuf_is_ready(AI35G_SMSG_CH_PIPE))
++		return -ENODEV;
++	ai35g_sbuf_set_rx_cb(AI35G_SMSG_CH_PIPE, AI35G_BT_RX_BUFID,
++			     bt_sbuf_rx_cb, b);
++	schedule_work(&b->rx_work);
++	return 0;
++}
++
++static int ai35g_bt_close(struct hci_dev *hdev)
++{
++	struct ai35g_bt *b = hci_get_drvdata(hdev);
++
++	ai35g_sbuf_set_rx_cb(AI35G_SMSG_CH_PIPE, AI35G_BT_RX_BUFID, NULL, NULL);
++	cancel_work_sync(&b->rx_work);
++	kfree_skb(b->rx_skb);
++	b->rx_skb = NULL;
++	return 0;
++}
++
++static int ai35g_bt_flush(struct hci_dev *hdev)
++{
++	return 0;
++}
++
++static int ai35g_bt_setup(struct hci_dev *hdev)
++{
++	struct ai35g_bt *b = hci_get_drvdata(hdev);
++	struct sk_buff *skb;
++	u8 pskey[sizeof(ai35g_bt_pskey_tpl)];
++	u8 bdaddr[6];
++
++	if (b->pskey_sent)
++		return 0;
++
++	memcpy(pskey, ai35g_bt_pskey_tpl, sizeof(pskey));
++	ai35g_derive_bdaddr(bdaddr);
++	memcpy(&pskey[AI35G_PSKEY_BDADDR_OFF], bdaddr, sizeof(bdaddr));
++
++	skb = __hci_cmd_sync(hdev, AI35G_HCI_OP_PSKEY, sizeof(pskey), pskey,
++			     HCI_CMD_TIMEOUT);
++	if (IS_ERR(skb)) {
++		bt_dev_err(hdev, "Marlin2 PSKEY 0xFCA0 failed: %ld\n", PTR_ERR(skb));
++		return PTR_ERR(skb);
++	}
++	if (skb->len > 0 && skb->data[0] != 0) {
++		bt_dev_err(hdev, "Marlin2 PSKEY 0xFCA0 status=0x%02x\n", skb->data[0]);
++		kfree_skb(skb);
++		return -EIO;
++	}
++	kfree_skb(skb);
++	b->pskey_sent = true;
++	bt_dev_info(hdev, "Marlin2 BT PSKEY preloaded (BD_ADDR %pMR)\n", bdaddr);
++	return 0;
++}
++
++static int ai35g_bt_send(struct hci_dev *hdev, struct sk_buff *skb)
++{
++	u8 hdr = hci_skb_pkt_type(skb);
++	u8 *frame;
++	int total = skb->len + 1;
++	int written;
++
++	if (!ai35g_sbuf_is_ready(AI35G_SMSG_CH_PIPE)) {
++		kfree_skb(skb);
++		return -ENODEV;
++	}
++	frame = kmalloc(total, GFP_KERNEL);
++	if (!frame) {
++		kfree_skb(skb);
++		return -ENOMEM;
++	}
++	frame[0] = hdr;
++	memcpy(frame + 1, skb->data, skb->len);
++	written = ai35g_sbuf_write(AI35G_SMSG_CH_PIPE, AI35G_BT_TX_BUFID,
++				   frame, total);
++	kfree(frame);
++	kfree_skb(skb);
++	if (written < total) {
++		bt_dev_warn(hdev, "short sbuf write %d/%d\n", written, total);
++		return written < 0 ? written : -EAGAIN;
++	}
++	hdev->stat.byte_tx += total;
++	if (hdr == HCI_COMMAND_PKT)
++		hdev->stat.cmd_tx++;
++	else if (hdr == HCI_ACLDATA_PKT)
++		hdev->stat.acl_tx++;
++	else if (hdr == HCI_SCODATA_PKT)
++		hdev->stat.sco_tx++;
++	return 0;
++}
++
++void ai35g_bt_set_cp_ready(bool ready)
++{
++	mutex_lock(&g_bt_lock);
++	if (ready && !g_bt.registered) {
++		struct hci_dev *hdev;
++
++		INIT_WORK(&g_bt.rx_work, bt_rx_work_fn);
++		g_bt.pskey_sent = false;
++		hdev = hci_alloc_dev();
++		if (!hdev) {
++			pr_err("ai35g_bt: hci_alloc_dev failed\n");
++			mutex_unlock(&g_bt_lock);
++			return;
++		}
++		hdev->bus = HCI_VIRTUAL;
++		hdev->open = ai35g_bt_open;
++		hdev->close = ai35g_bt_close;
++		hdev->flush = ai35g_bt_flush;
++		hdev->setup = ai35g_bt_setup;
++		hdev->send = ai35g_bt_send;
++		hci_set_drvdata(hdev, &g_bt);
++		g_bt.hdev = hdev;
++
++		if (hci_register_dev(hdev) < 0) {
++			pr_err("ai35g_bt: hci_register_dev failed\n");
++			hci_free_dev(hdev);
++			g_bt.hdev = NULL;
++			mutex_unlock(&g_bt_lock);
++			return;
++		}
++		g_bt.registered = true;
++		pr_info("ai35g_bt: registered native Bluetooth %s\n", hdev->name);
++	} else if (!ready && g_bt.registered) {
++		ai35g_sbuf_set_rx_cb(AI35G_SMSG_CH_PIPE, AI35G_BT_RX_BUFID,
++				     NULL, NULL);
++		cancel_work_sync(&g_bt.rx_work);
++		kfree_skb(g_bt.rx_skb);
++		g_bt.rx_skb = NULL;
++		hci_unregister_dev(g_bt.hdev);
++		hci_free_dev(g_bt.hdev);
++		g_bt.hdev = NULL;
++		g_bt.registered = false;
++		g_bt.pskey_sent = false;
++		pr_info("ai35g_bt: unregistered Bluetooth\n");
++	}
++	mutex_unlock(&g_bt_lock);
++}
+diff --git a/drivers/misc/ai35g_wcn.h b/drivers/misc/ai35g_wcn.h
+new file mode 100644
+index 000000000..074863e02
+--- /dev/null
++++ b/drivers/misc/ai35g_wcn.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _AI35G_WCN_H
++#define _AI35G_WCN_H
++
++#include <linux/types.h>
++
++#define AI35G_SIPC_SMEM_BASE		0x88180000U
++#define AI35G_SIPC_SMEM_MAPPED_BASE	0x00180000U
++#define AI35G_SIPC_SMEM_SIZE		0x00180000U
++
++#define AI35G_SMSG_CH_PIPE		4
++#define AI35G_SMSG_CH_LOG		5
++#define AI35G_SMSG_CH_WIFI_CMD		7
++#define AI35G_SMSG_CH_WIFI_DATA0	8
++#define AI35G_SMSG_CH_WIFI_DATA1	9
++#define AI35G_SMSG_CH_LOOPCHECK		11
++#define AI35G_SMSG_CH_ASSERT		12
++
++#define AI35G_BT_TX_BUFID		11
++#define AI35G_BT_RX_BUFID		10
++
++#define SMSG_TYPE_NONE			0
++#define SMSG_TYPE_OPEN			1
++#define SMSG_TYPE_CLOSE			2
++#define SMSG_TYPE_DATA			3
++#define SMSG_TYPE_EVENT			4
++#define SMSG_TYPE_CMD			5
++#define SMSG_TYPE_DONE			6
++
++#define SMSG_OPEN_MAGIC			0xbeee
++#define SMSG_CLOSE_MAGIC		0xeddd
++
++#define SMSG_CMD_SBUF_INIT		0x0001
++#define SMSG_DONE_SBUF_INIT		0x0002
++#define SMSG_EVENT_SBUF_WRPTR		0x0001
++#define SMSG_EVENT_SBUF_RDPTR		0x0002
++
++#define SMSG_CMD_SWCNBLK_INIT		0x0001
++#define SMSG_DONE_SWCNBLK_INIT		0x0002
++#define SMSG_EVENT_SWCNBLK_SEND		0x0001
++#define SMSG_EVENT_SWCNBLK_RELEASE	0x0002
++
++struct device;
++
++typedef void (*ai35g_sbuf_rx_cb)(void *priv);
++typedef void (*ai35g_swcnblk_cb)(int event, void *priv);
++
++enum {
++	AI35G_SWCNBLK_EVT_RECV = 1,
++	AI35G_SWCNBLK_EVT_FREE = 2,
++};
++
++struct ai35g_swcnblk_desc {
++	u32 addr;
++	u32 length;
++	void *virt;
++	u32 idx;
++};
++
++int ai35g_sipc_init(struct device *dev);
++void ai35g_sipc_remove(void);
++void ai35g_sipc_prepare_boot(void);
++void ai35g_sipc_on_power_off(void);
++void ai35g_sipc_on_cp_ready(void);
++int ai35g_sipc_dump_status(char *buf, size_t size);
++
++bool ai35g_sbuf_is_ready(u8 ch);
++int ai35g_sbuf_write(u8 ch, u32 bufid, const void *data, u32 len);
++int ai35g_sbuf_read(u8 ch, u32 bufid, void *data, u32 len);
++int ai35g_sbuf_set_rx_cb(u8 ch, u32 bufid, ai35g_sbuf_rx_cb cb, void *priv);
++
++bool ai35g_swcnblk_is_ready(u8 ch);
++int ai35g_swcnblk_set_cb(u8 ch, ai35g_swcnblk_cb cb, void *priv);
++int ai35g_swcnblk_get(u8 ch, struct ai35g_swcnblk_desc *blk, u32 timeout_ms);
++int ai35g_swcnblk_send(u8 ch, struct ai35g_swcnblk_desc *blk);
++int ai35g_swcnblk_recv(u8 ch, struct ai35g_swcnblk_desc *blk);
++int ai35g_swcnblk_release(u8 ch, struct ai35g_swcnblk_desc *blk);
++
++void ai35g_bt_set_cp_ready(bool ready);
++void ai35g_wifi_set_cp_ready(struct device *parent, bool ready);
++
++#endif
+diff --git a/drivers/misc/ai35g_wcn_boot.c b/drivers/misc/ai35g_wcn_boot.c
+new file mode 100644
+index 000000000..ea6d31d5e
+--- /dev/null
++++ b/drivers/misc/ai35g_wcn_boot.c
+@@ -0,0 +1,623 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal Marlin2 (cpwcn_btwf) bootstrap driver for Microwear ULTRA Ai 3 5G
++ * (UNISOC SC9832E / SL8541E, integrated WCN).
++ *
++ * Strictly inert at probe time (no power rails or CP2 resets touched).
++ * Userspace explicitly brings CP2 up/down via sysfs attributes.
++ */
++
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/io.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++
++#include "ai35g_wcn.h"
++
++#define WCN_AON_CHIP_ID0		0x00e0
++#define WCN_AON_CHIP_ID1		0x00e4
++#define WCN_AON_PLATFORM_ID0		0x00e8
++#define WCN_AON_PLATFORM_ID1		0x00ec
++#define WCN_AON_VERSION_ID		0x00f8
++#define WCN_AON_CHIP_ID			0x00fc
++#define AON_CHIP_ID_AA			0x96360000
++
++#define WCN_SPECIAL_SHM_OFF		0x0017c000
++#define WCN_WIFI_CALI_FLAG_OFF		0x0017cf50
++#define WCN_INIT_STATUS_OFF		0x0017cf54
++#define WCN_LOOPCHECK_CNT_OFF		0x0017cf58
++#define WCN_INCLUDE_GNSS_OFF		0x0017cf5c
++#define WCN_GNSS_FLAG_OFF		0x0017cf60
++#define WCN_CP2_SLEEP_STS_OFF		0x0017cf64
++#define WCN_SLEEP_FLAG_OFF		0x0017cf68
++
++#define MARLIN_CP_INIT_START_MAGIC	0x5a5a5a5a
++#define MARLIN_CP_INIT_READY_MAGIC	0xababbaba
++#define MARLIN_CP_INIT_SUCCESS_MAGIC	0x13579bdf
++#define MARLIN_CP_INIT_FAILED_MAGIC	0x88888888
++#define WIFI_CALI_FLAG_VALUE		0xefeffefe
++#define WCN_NO_GNSS_VAL			0xab520
++
++#define WCN_VDDCON_WORK_UV		1200000
++#define WCN_VDDWIFIPA_WORK_UV		3000000
++#define WCN_FW_MAX_LEN			0x00178000
++#define WCN_CALI_MAX_LEN		(WCN_WIFI_CALI_FLAG_OFF - WCN_SPECIAL_SHM_OFF)
++#define WCN_REG_MAX			8
++#define WCN_SHUTDOWN_MAX		4
++#define WCN_POLL_COUNT			256
++#define WCN_POLL_MS			20
++
++enum {
++	RMAP_AON_APB = 0,
++	RMAP_PMU_APB = 1,
++	RMAP_PUB_APB = 2,
++	RMAP_ANLG_WRAP_WCN = 3,
++	RMAP_ANLG_PHY_G6 = 5,
++	RMAP_NR = 6,
++};
++
++struct wcn_ctrl_seq {
++	u32 reg;
++	u32 mask;
++	u32 val;
++	u32 rw_off;
++	u32 us_delay;
++	u32 type;
++};
++
++struct ai35g_wcn {
++	struct device *dev;
++	struct mutex lock;
++	void __iomem *mem;
++	resource_size_t mem_size;
++	struct regmap *rmap[RMAP_NR];
++	struct regulator *vddwcn;
++	struct regulator *vddwifipa;
++	struct wcn_ctrl_seq ctrl[WCN_REG_MAX];
++	u32 ctrl_nr;
++	struct wcn_ctrl_seq shut[WCN_SHUTDOWN_MAX];
++	u32 shut_nr;
++	u32 chip_id0;
++	u32 chip_id1;
++	u32 plat_id0;
++	u32 plat_id1;
++	u32 version_id;
++	u32 aon_chip_id;
++	bool powered;
++	bool vddwcn_on;
++	bool vddwifipa_on;
++	bool sys_domain_on;
++	bool auto_success;
++	bool include_gnss;
++};
++
++static int wcn_parse_seq(struct device_node *np, const char *prefix,
++			 struct wcn_ctrl_seq *seq, u32 max_nr, u32 *out_nr)
++{
++	char name[48];
++	u32 buf[WCN_REG_MAX];
++	int nr, i, ret;
++
++	snprintf(name, sizeof(name), "%s-reg", prefix);
++	nr = of_property_count_elems_of_size(np, name, sizeof(u32));
++	if (nr <= 0 || nr > max_nr)
++		return -EINVAL;
++
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].reg = buf[i];
++
++	snprintf(name, sizeof(name), "%s-mask", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].mask = buf[i];
++
++	snprintf(name, sizeof(name), "%s-value", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].val = buf[i];
++
++	snprintf(name, sizeof(name), "%s-rw-offset", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].rw_off = buf[i];
++
++	snprintf(name, sizeof(name), "%s-us-delay", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].us_delay = buf[i];
++
++	snprintf(name, sizeof(name), "%s-type", prefix);
++	ret = of_property_read_u32_array(np, name, buf, nr);
++	if (ret)
++		return ret;
++	for (i = 0; i < nr; i++)
++		seq[i].type = buf[i];
++
++	*out_nr = nr;
++	return 0;
++}
++
++static void wcn_run_seq(struct ai35g_wcn *w, const char *tag,
++			const struct wcn_ctrl_seq *seq, u32 nr)
++{
++	u32 i;
++
++	for (i = 0; i < nr; i++) {
++		struct regmap *rm;
++		u32 rreg = seq[i].reg - seq[i].rw_off;
++		unsigned int before = 0, after = 0;
++
++		if (seq[i].type >= RMAP_NR || !w->rmap[seq[i].type]) {
++			dev_err(w->dev, "%s[%u]: invalid rmap type %u\n",
++				tag, i, seq[i].type);
++			continue;
++		}
++		rm = w->rmap[seq[i].type];
++		regmap_read(rm, rreg, &before);
++		if (seq[i].val || seq[i].rw_off == 0)
++			regmap_write(rm, seq[i].reg, seq[i].val);
++		if (seq[i].us_delay >= 10)
++			usleep_range(seq[i].us_delay, seq[i].us_delay + 40);
++		else if (seq[i].us_delay)
++			udelay(seq[i].us_delay);
++		regmap_read(rm, rreg, &after);
++		dev_info(w->dev,
++			 "%s[%u] type=%u wreg=0x%x rreg=0x%x val=0x%x 0x%x->0x%x\n",
++			 tag, i, seq[i].type, seq[i].reg, rreg, seq[i].val,
++			 before, after);
++	}
++}
++
++static void wcn_sys_ctrl_26m(struct ai35g_wcn *w, bool enable)
++{
++	unsigned int val = 0;
++
++	regmap_read(w->rmap[RMAP_ANLG_PHY_G6], 0x28, &val);
++	if (enable)
++		val &= ~BIT(2);
++	else
++		val |= BIT(2);
++	regmap_write(w->rmap[RMAP_ANLG_PHY_G6], 0x28, val);
++	dev_info(w->dev, "26m ctrl enable=%d anlg_phy_g6[0x28]=0x%x\n",
++		 enable, val);
++}
++
++static void wcn_power_domain_set(struct ai35g_wcn *w, bool power_down)
++{
++	/* SharkLE PMU_APB 0x2100 = CLR(0x0100), 0x1100 = SET(0x0100) */
++	if (power_down) {
++		regmap_write(w->rmap[RMAP_PMU_APB], 0x2100, BIT(24));
++		regmap_write(w->rmap[RMAP_PMU_APB], 0x1100, BIT(25));
++	} else {
++		regmap_write(w->rmap[RMAP_PMU_APB], 0x2100, BIT(24));
++		regmap_write(w->rmap[RMAP_PMU_APB], 0x2100, BIT(25));
++	}
++	w->sys_domain_on = !power_down;
++}
++
++static int wcn_load_fw(struct ai35g_wcn *w)
++{
++	const struct firmware *fw = NULL;
++	const struct firmware *cali = NULL;
++	int ret;
++
++	ret = request_firmware_direct(&fw, "wcnmodem.bin", w->dev);
++	if (ret) {
++		dev_err(w->dev, "request_firmware wcnmodem.bin failed: %d\n", ret);
++		return ret;
++	}
++	if (fw->size > WCN_FW_MAX_LEN) {
++		dev_err(w->dev, "wcnmodem.bin too large: %zu\n", fw->size);
++		release_firmware(fw);
++		return -EFBIG;
++	}
++
++	/* Clear status/sleep flags before writing image */
++	writel(MARLIN_CP_INIT_START_MAGIC, w->mem + WCN_INIT_STATUS_OFF);
++	writel(0, w->mem + WCN_LOOPCHECK_CNT_OFF);
++	writel(w->include_gnss ? 0 : WCN_NO_GNSS_VAL, w->mem + WCN_INCLUDE_GNSS_OFF);
++	writel(0, w->mem + WCN_CP2_SLEEP_STS_OFF);
++	writel(0, w->mem + WCN_SLEEP_FLAG_OFF);
++	writel(0, w->mem + WCN_WIFI_CALI_FLAG_OFF);
++
++	memcpy_toio(w->mem, fw->data, fw->size);
++	dev_info(w->dev, "loaded wcnmodem.bin (%zu bytes), w0=0x%08x w1=0x%08x\n",
++		 fw->size, readl(w->mem), readl(w->mem + 4));
++	release_firmware(fw);
++
++	/* Optional RF calibration binary matching struct wifi_calibration */
++	if (request_firmware_direct(&cali, "ai35g_wcn_cali.bin", w->dev) == 0) {
++		if (cali->size <= WCN_CALI_MAX_LEN) {
++			memcpy_toio(w->mem + WCN_SPECIAL_SHM_OFF, cali->data, cali->size);
++			writel(WIFI_CALI_FLAG_VALUE, w->mem + WCN_WIFI_CALI_FLAG_OFF);
++			dev_info(w->dev, "loaded ai35g_wcn_cali.bin (%zu bytes)\n",
++				 cali->size);
++		} else {
++			dev_warn(w->dev, "ignoring oversized ai35g_wcn_cali.bin (%zu)\n",
++				 cali->size);
++		}
++		release_firmware(cali);
++	}
++	/* Ensure all writes reach DDR before releasing CP2 reset */
++	wmb();
++	return 0;
++}
++
++static void wcn_power_down_locked(struct ai35g_wcn *w)
++{
++	ai35g_sipc_on_power_off();
++	wcn_run_seq(w, "shut", w->shut, w->shut_nr);
++	if (w->sys_domain_on)
++		wcn_power_domain_set(w, true);
++	if (w->vddwifipa_on) {
++		regulator_disable(w->vddwifipa);
++		w->vddwifipa_on = false;
++	}
++	usleep_range(10000, 20000);
++	if (w->vddwcn_on) {
++		wcn_sys_ctrl_26m(w, false);
++		regulator_disable(w->vddwcn);
++		w->vddwcn_on = false;
++	}
++	w->powered = false;
++	dev_info(w->dev, "CP2 powered off\n");
++}
++
++static int wcn_power_up_locked(struct ai35g_wcn *w)
++{
++	int ret, i;
++	u32 val, prev = 0;
++
++	if (w->powered)
++		return 0;
++
++	ret = wcn_load_fw(w);
++	if (ret)
++		return ret;
++
++	ret = regulator_set_voltage(w->vddwcn, WCN_VDDCON_WORK_UV,
++				    WCN_VDDCON_WORK_UV);
++	if (ret)
++		dev_warn(w->dev, "vddwcn set_voltage(%d) failed: %d\n",
++			 WCN_VDDCON_WORK_UV, ret);
++
++	ret = regulator_enable(w->vddwcn);
++	if (ret) {
++		dev_err(w->dev, "vddwcn enable failed: %d\n", ret);
++		return ret;
++	}
++	w->vddwcn_on = true;
++	wcn_sys_ctrl_26m(w, true);
++
++	/* ASIC requirement: >= 1ms (vendor uses 10-30ms) between vddcon and wifipa */
++	usleep_range(15000, 25000);
++
++	if (w->aon_chip_id == AON_CHIP_ID_AA) {
++		ret = regulator_set_voltage(w->vddwifipa, WCN_VDDWIFIPA_WORK_UV,
++					    WCN_VDDWIFIPA_WORK_UV);
++		if (ret)
++			dev_warn(w->dev, "vddwifipa set_voltage failed: %d\n", ret);
++	}
++	ret = regulator_enable(w->vddwifipa);
++	if (ret) {
++		dev_err(w->dev, "vddwifipa enable failed: %d\n", ret);
++		goto err_off;
++	}
++	w->vddwifipa_on = true;
++
++	ai35g_sipc_prepare_boot();
++	wcn_power_domain_set(w, false);
++	wcn_run_seq(w, "ctrl", w->ctrl, w->ctrl_nr);
++	w->powered = true;
++
++	for (i = 0; i < WCN_POLL_COUNT; i++) {
++		val = readl(w->mem + WCN_INIT_STATUS_OFF);
++		if (i == 0 || val != prev) {
++			dev_info(w->dev, "poll[%d]: init_status=0x%08x\n", i, val);
++			prev = val;
++		}
++		if (val == MARLIN_CP_INIT_READY_MAGIC) {
++			dev_info(w->dev, "CP2 READY (0x%08x) at poll %d (~%d ms)\n",
++				 val, i, i * WCN_POLL_MS);
++			if (w->auto_success) {
++				writel(MARLIN_CP_INIT_SUCCESS_MAGIC,
++				       w->mem + WCN_INIT_STATUS_OFF);
++				wmb();
++				dev_info(w->dev, "wrote SUCCESS magic 0x%08x\n",
++					 MARLIN_CP_INIT_SUCCESS_MAGIC);
++			}
++			ai35g_sipc_on_cp_ready();
++			return 0;
++		}
++		if (val == MARLIN_CP_INIT_FAILED_MAGIC) {
++			dev_err(w->dev, "CP2 reported FAILED (0x%08x)\n", val);
++			return -EIO;
++		}
++		msleep(WCN_POLL_MS);
++	}
++
++	dev_warn(w->dev, "CP2 boot poll timeout: init_status=0x%08x (leaving powered for inspection)\n",
++		 readl(w->mem + WCN_INIT_STATUS_OFF));
++	return 0;
++
++err_off:
++	wcn_power_down_locked(w);
++	return ret;
++}
++
++static ssize_t power_state_show(struct device *dev, struct device_attribute *attr,
++			  char *buf)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", w->powered ? 1 : 0);
++}
++
++static ssize_t power_state_store(struct device *dev, struct device_attribute *attr,
++			   const char *buf, size_t count)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++	unsigned int val;
++	int ret;
++
++	ret = kstrtouint(buf, 0, &val);
++	if (ret)
++		return ret;
++
++	mutex_lock(&w->lock);
++	if (val)
++		ret = wcn_power_up_locked(w);
++	else
++		wcn_power_down_locked(w);
++	mutex_unlock(&w->lock);
++
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(power_state);
++
++static ssize_t status_show(struct device *dev, struct device_attribute *attr,
++			   char *buf)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++
++	{
++		int n = sysfs_emit(buf,
++		"powered=%d\n"
++		"chip_id0=0x%08x chip_id1=0x%08x\n"
++		"plat_id0=0x%08x plat_id1=0x%08x\n"
++		"version_id=0x%08x aon_chip_id=0x%08x\n"
++		"fw_w0=0x%08x fw_w1=0x%08x\n"
++		"cali_flag=0x%08x\n"
++		"init_status=0x%08x\n"
++		"loopcheck_cnt=%u\n"
++		"include_gnss=0x%08x\n"
++		"cp2_sleep_status=0x%08x\n"
++		"sleep_flag=0x%08x\n"
++		"auto_success=%d\n",
++		w->powered ? 1 : 0,
++		w->chip_id0, w->chip_id1,
++		w->plat_id0, w->plat_id1,
++		w->version_id, w->aon_chip_id,
++		readl(w->mem), readl(w->mem + 4),
++		readl(w->mem + WCN_WIFI_CALI_FLAG_OFF),
++		readl(w->mem + WCN_INIT_STATUS_OFF),
++		readl(w->mem + WCN_LOOPCHECK_CNT_OFF),
++		readl(w->mem + WCN_INCLUDE_GNSS_OFF),
++		readl(w->mem + WCN_CP2_SLEEP_STS_OFF),
++		readl(w->mem + WCN_SLEEP_FLAG_OFF),
++		w->auto_success ? 1 : 0);
++		n += ai35g_sipc_dump_status(buf + n, PAGE_SIZE - n);
++		return n;
++	}
++}
++static DEVICE_ATTR_RO(status);
++
++static ssize_t regs_show(struct device *dev, struct device_attribute *attr,
++			 char *buf)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++	unsigned int a578 = 0, a57c = 0, pb0 = 0, pcc = 0, pd4 = 0, p100 = 0;
++	unsigned int p244 = 0, pub30a0 = 0, g6_28 = 0;
++
++	regmap_read(w->rmap[RMAP_AON_APB], 0x0578, &a578);
++	regmap_read(w->rmap[RMAP_AON_APB], 0x057c, &a57c);
++	regmap_read(w->rmap[RMAP_PMU_APB], 0x00b0, &pb0);
++	regmap_read(w->rmap[RMAP_PMU_APB], 0x00cc, &pcc);
++	regmap_read(w->rmap[RMAP_PMU_APB], 0x00d4, &pd4);
++	regmap_read(w->rmap[RMAP_PMU_APB], 0x0100, &p100);
++	regmap_read(w->rmap[RMAP_PMU_APB], 0x0244, &p244);
++	regmap_read(w->rmap[RMAP_PUB_APB], 0x30a0, &pub30a0);
++	regmap_read(w->rmap[RMAP_ANLG_PHY_G6], 0x0028, &g6_28);
++
++	return sysfs_emit(buf,
++		"aon_apb:  0x0578=0x%08x 0x057c=0x%08x\n"
++		"pmu_apb:  0x00b0=0x%08x 0x00cc=0x%08x 0x00d4=0x%08x 0x0100=0x%08x 0x0244=0x%08x\n"
++		"pub_apb:  0x30a0=0x%08x\n"
++		"phy_g6:   0x0028=0x%08x\n",
++		a578, a57c, pb0, pcc, pd4, p100, p244, pub30a0, g6_28);
++}
++static DEVICE_ATTR_RO(regs);
++
++static ssize_t init_status_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "0x%08x\n", readl(w->mem + WCN_INIT_STATUS_OFF));
++}
++
++static ssize_t init_status_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t count)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++	u32 val;
++	int ret;
++
++	ret = kstrtou32(buf, 0, &val);
++	if (ret)
++		return ret;
++	writel(val, w->mem + WCN_INIT_STATUS_OFF);
++	wmb();
++	return count;
++}
++static DEVICE_ATTR_RW(init_status);
++
++static ssize_t auto_success_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", w->auto_success ? 1 : 0);
++}
++
++static ssize_t auto_success_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	struct ai35g_wcn *w = dev_get_drvdata(dev);
++	bool val;
++	int ret;
++
++	ret = kstrtobool(buf, &val);
++	if (ret)
++		return ret;
++	w->auto_success = val;
++	return count;
++}
++static DEVICE_ATTR_RW(auto_success);
++
++static struct attribute *ai35g_wcn_attrs[] = {
++	&dev_attr_power_state.attr,
++	&dev_attr_status.attr,
++	&dev_attr_regs.attr,
++	&dev_attr_init_status.attr,
++	&dev_attr_auto_success.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(ai35g_wcn);
++
++static int ai35g_wcn_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *np = dev->of_node;
++	struct ai35g_wcn *w;
++	struct resource res;
++	int ret;
++
++	w = devm_kzalloc(dev, sizeof(*w), GFP_KERNEL);
++	if (!w)
++		return -ENOMEM;
++
++	w->dev = dev;
++	mutex_init(&w->lock);
++	w->auto_success = true;
++	platform_set_drvdata(pdev, w);
++
++	ret = of_address_to_resource(np, 0, &res);
++	if (ret)
++		return ret;
++	w->mem_size = resource_size(&res);
++	if (w->mem_size < 0x180000)
++		return -EINVAL;
++
++	w->mem = devm_ioremap(dev, res.start, w->mem_size);
++	if (!w->mem)
++		return -ENOMEM;
++
++	w->rmap[RMAP_AON_APB] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-ap-apb");
++	if (IS_ERR(w->rmap[RMAP_AON_APB]))
++		return PTR_ERR(w->rmap[RMAP_AON_APB]);
++	w->rmap[RMAP_PMU_APB] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-ap-pmu");
++	if (IS_ERR(w->rmap[RMAP_PMU_APB]))
++		return PTR_ERR(w->rmap[RMAP_PMU_APB]);
++	w->rmap[RMAP_PUB_APB] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-ap-pub-apb");
++	if (IS_ERR(w->rmap[RMAP_PUB_APB]))
++		return PTR_ERR(w->rmap[RMAP_PUB_APB]);
++	w->rmap[RMAP_ANLG_WRAP_WCN] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-anlg-wrap-wcn");
++	if (IS_ERR(w->rmap[RMAP_ANLG_WRAP_WCN]))
++		return PTR_ERR(w->rmap[RMAP_ANLG_WRAP_WCN]);
++	w->rmap[RMAP_ANLG_PHY_G6] = syscon_regmap_lookup_by_phandle(np, "sprd,syscon-anlg-phy-g6");
++	if (IS_ERR(w->rmap[RMAP_ANLG_PHY_G6]))
++		return PTR_ERR(w->rmap[RMAP_ANLG_PHY_G6]);
++
++	w->vddwcn = devm_regulator_get(dev, "vddwcn");
++	if (IS_ERR(w->vddwcn))
++		return dev_err_probe(dev, PTR_ERR(w->vddwcn), "failed to get vddwcn\n");
++	w->vddwifipa = devm_regulator_get(dev, "vddwifipa");
++	if (IS_ERR(w->vddwifipa))
++		return dev_err_probe(dev, PTR_ERR(w->vddwifipa), "failed to get vddwifipa\n");
++
++	ret = wcn_parse_seq(np, "sprd,ctrl", w->ctrl, WCN_REG_MAX, &w->ctrl_nr);
++	if (ret)
++		return ret;
++	ret = wcn_parse_seq(np, "sprd,ctrl-shutdown", w->shut, WCN_SHUTDOWN_MAX, &w->shut_nr);
++	if (ret)
++		return ret;
++
++	ret = ai35g_sipc_init(dev);
++	if (ret)
++		return ret;
++
++	/* Read-only chip ID probe; do NOT touch power/resets at boot */
++	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_CHIP_ID0, &w->chip_id0);
++	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_CHIP_ID1, &w->chip_id1);
++	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_PLATFORM_ID0, &w->plat_id0);
++	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_PLATFORM_ID1, &w->plat_id1);
++	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_VERSION_ID, &w->version_id);
++	regmap_read(w->rmap[RMAP_AON_APB], WCN_AON_CHIP_ID, &w->aon_chip_id);
++
++	dev_info(dev, "ai35g_wcn_boot ready (inert): id=0x%08x ver=0x%08x chip=0x%08x/0x%08x mem=%pa+%pa\n",
++		 w->aon_chip_id, w->version_id, w->chip_id0, w->chip_id1,
++		 &res.start, &w->mem_size);
++	return 0;
++}
++
++static void ai35g_wcn_remove(struct platform_device *pdev)
++{
++	struct ai35g_wcn *w = platform_get_drvdata(pdev);
++
++	mutex_lock(&w->lock);
++	if (w->powered || w->vddwcn_on || w->vddwifipa_on)
++		wcn_power_down_locked(w);
++	mutex_unlock(&w->lock);
++	ai35g_sipc_remove();
++}
++
++static const struct of_device_id ai35g_wcn_of_match[] = {
++	{ .compatible = "sprd,integrate_marlin" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ai35g_wcn_of_match);
++
++static struct platform_driver ai35g_wcn_driver = {
++	.driver = {
++		.name = "ai35g-wcn-boot",
++		.of_match_table = ai35g_wcn_of_match,
++		.dev_groups = ai35g_wcn_groups,
++	},
++	.probe = ai35g_wcn_probe,
++	.remove = ai35g_wcn_remove,
++};
++module_platform_driver(ai35g_wcn_driver);
++
++MODULE_DESCRIPTION("Minimal Marlin2 WCN bootstrap driver for AI35G (SC9832E)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/ai35g_wcn_sipc.c b/drivers/misc/ai35g_wcn_sipc.c
+new file mode 100644
+index 000000000..c4d7edcb1
+--- /dev/null
++++ b/drivers/misc/ai35g_wcn_sipc.c
+@@ -0,0 +1,958 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal UNISOC SC9832E (SharkLE) SIPC transport over sprd-mailbox
++ * for integrated Marlin2 Wi-Fi/BT CP2 (dst=3, core_id=5).
++ */
++
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/kfifo.h>
++#include <linux/mailbox_client.h>
++#include <linux/mutex.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++
++#include "ai35g_wcn.h"
++
++struct sprd_smsg {
++	u8 channel;
++	u8 type;
++	u16 flag;
++	u32 value;
++} __packed;
++
++struct sbuf_ring_hdr {
++	u32 txbuf_addr;
++	u32 txbuf_size;
++	u32 txbuf_rdptr;
++	u32 txbuf_wrptr;
++	u32 rxbuf_addr;
++	u32 rxbuf_size;
++	u32 rxbuf_rdptr;
++	u32 rxbuf_wrptr;
++};
++
++struct sbuf_smem_hdr {
++	u32 ringnr;
++	struct sbuf_ring_hdr headers[];
++};
++
++struct sbuf_ring_state {
++	struct sbuf_ring_hdr __iomem *hdr;
++	void __iomem *tx_virt;
++	void __iomem *rx_virt;
++	u32 tx_size;
++	u32 rx_size;
++	struct mutex tx_lock;
++	struct mutex rx_lock;
++	ai35g_sbuf_rx_cb rx_cb;
++	void *rx_priv;
++};
++
++struct sbuf_ch {
++	u8 ch;
++	u32 ringnr;
++	u32 tx_sz;
++	u32 rx_sz;
++	u32 smem_off;
++	u32 mapped_addr;
++	u32 smem_size;
++	bool opened;
++	bool ready;
++	struct sbuf_ring_state *rings;
++};
++
++struct swcnblk_hw_blk {
++	u32 addr;
++	u32 length;
++};
++
++struct swcnblk_ring_hdr {
++	u32 txblk_addr;
++	u32 txblk_count;
++	u32 txblk_size;
++	u32 txblk_blks;
++	u32 txblk_rdptr;
++	u32 txblk_wrptr;
++	u32 rxblk_addr;
++	u32 rxblk_count;
++	u32 rxblk_size;
++	u32 rxblk_blks;
++	u32 rxblk_rdptr;
++	u32 rxblk_wrptr;
++};
++
++struct swcnblk_hdr {
++	struct swcnblk_ring_hdr ring;
++	struct swcnblk_ring_hdr pool;
++};
++
++struct swcnblk_ch {
++	u8 ch;
++	u32 tx_cnt;
++	u32 tx_sz;
++	u32 rx_cnt;
++	u32 rx_sz;
++	u32 smem_off;
++	u32 mapped_addr;
++	u32 smem_size;
++	struct swcnblk_hdr __iomem *hdr;
++	void __iomem *tx_virt;
++	void __iomem *rx_virt;
++	struct swcnblk_hw_blk __iomem *r_txblks;
++	struct swcnblk_hw_blk __iomem *r_rxblks;
++	struct swcnblk_hw_blk __iomem *p_txblks;
++	struct swcnblk_hw_blk __iomem *p_rxblks;
++	spinlock_t lock;
++	bool opened;
++	bool ready;
++	ai35g_swcnblk_cb cb;
++	void *cb_priv;
++};
++
++#define MAX_SBUF_CH	4
++#define MAX_BLK_CH	3
++#define RX_FIFO_DEPTH	128
++#define TX_FIFO_DEPTH	128
++
++struct ai35g_sipc {
++	struct device *dev;
++	void __iomem *smem;
++	u32 smem_used;
++	struct mbox_client mcl;
++	struct mbox_chan *mchan;
++	bool mbox_active;
++
++	spinlock_t rx_lock;
++	DECLARE_KFIFO(rx_fifo, struct sprd_smsg, RX_FIFO_DEPTH);
++	struct work_struct rx_work;
++
++	spinlock_t tx_lock;
++	DECLARE_KFIFO(tx_fifo, struct sprd_smsg, TX_FIFO_DEPTH);
++	struct work_struct tx_work;
++
++	u32 rx_cnt;
++	u32 tx_cnt;
++	u32 tx_done_cnt;
++	u32 tx_err_cnt;
++
++	struct sbuf_ch sbufs[MAX_SBUF_CH];
++	struct swcnblk_ch blks[MAX_BLK_CH];
++	struct work_struct log_work;
++	bool cp_ready;
++};
++
++static struct ai35g_sipc *g_sipc;
++
++static const struct {
++	u8 ch;
++	u32 ringnr;
++	u32 tx_sz;
++	u32 rx_sz;
++} sbuf_defs[MAX_SBUF_CH] = {
++	{ AI35G_SMSG_CH_PIPE,      16, 0x2400, 0x2400 },
++	{ AI35G_SMSG_CH_LOG,        1, 0x8000, 0x30000 },
++	{ AI35G_SMSG_CH_LOOPCHECK,  1, 0x0400, 0x0400 },
++	{ AI35G_SMSG_CH_ASSERT,     1, 0x0400, 0x0400 },
++};
++
++static const struct {
++	u8 ch;
++	u32 tx_cnt;
++	u32 tx_sz;
++	u32 rx_cnt;
++	u32 rx_sz;
++} blk_defs[MAX_BLK_CH] = {
++	{ AI35G_SMSG_CH_WIFI_CMD,    4, 0x800,  16, 0x800 },
++	{ AI35G_SMSG_CH_WIFI_DATA0, 64, 0x680, 256, 0x680 },
++	{ AI35G_SMSG_CH_WIFI_DATA1, 64, 0x680,   0, 0x000 },
++};
++
++static struct sbuf_ch *find_sbuf(u8 ch)
++{
++	int i;
++
++	if (!g_sipc)
++		return NULL;
++	for (i = 0; i < MAX_SBUF_CH; i++)
++		if (g_sipc->sbufs[i].ch == ch)
++			return &g_sipc->sbufs[i];
++	return NULL;
++}
++
++static struct swcnblk_ch *find_blk(u8 ch)
++{
++	int i;
++
++	if (!g_sipc)
++		return NULL;
++	for (i = 0; i < MAX_BLK_CH; i++)
++		if (g_sipc->blks[i].ch == ch)
++			return &g_sipc->blks[i];
++	return NULL;
++}
++
++static void sipc_queue_tx(u8 ch, u8 type, u16 flag, u32 value)
++{
++	struct sprd_smsg msg = {
++		.channel = ch,
++		.type = type,
++		.flag = flag,
++		.value = value,
++	};
++	unsigned long flags;
++
++	if (!g_sipc || !g_sipc->mchan)
++		return;
++
++	spin_lock_irqsave(&g_sipc->tx_lock, flags);
++	if (!kfifo_put(&g_sipc->tx_fifo, msg))
++		dev_warn_ratelimited(g_sipc->dev, "sipc tx fifo full!\n");
++	spin_unlock_irqrestore(&g_sipc->tx_lock, flags);
++	schedule_work(&g_sipc->tx_work);
++}
++
++static void sipc_tx_work_fn(struct work_struct *work)
++{
++	struct ai35g_sipc *s = container_of(work, struct ai35g_sipc, tx_work);
++	struct sprd_smsg msg;
++	u32 raw[2];
++	unsigned long flags;
++
++	while (1) {
++		int ret;
++
++		spin_lock_irqsave(&s->tx_lock, flags);
++		if (!kfifo_peek(&s->tx_fifo, &msg)) {
++			spin_unlock_irqrestore(&s->tx_lock, flags);
++			break;
++		}
++		spin_unlock_irqrestore(&s->tx_lock, flags);
++
++		memcpy(raw, &msg, sizeof(raw));
++		dev_dbg(s->dev,
++			"smsg TX[%u]: ch=%u type=%u flag=0x%04x val=0x%08x\n",
++				 s->tx_cnt, msg.channel, msg.type,
++				 msg.flag, msg.value);
++
++		ret = mbox_send_message(s->mchan, raw);
++		if (ret < 0) {
++			s->tx_err_cnt++;
++			dev_warn_ratelimited(s->dev,
++					     "mbox_send_message failed: %d (ch=%u type=%u)\n",
++					     ret, msg.channel, msg.type);
++			msleep(5);
++			schedule_work(&s->tx_work);
++			break;
++		}
++		spin_lock_irqsave(&s->tx_lock, flags);
++		kfifo_skip(&s->tx_fifo);
++		spin_unlock_irqrestore(&s->tx_lock, flags);
++		s->tx_cnt++;
++	}
++}
++
++static void sipc_tx_done(struct mbox_client *cl, void *msg, int r)
++{
++	struct ai35g_sipc *s = container_of(cl, struct ai35g_sipc, mcl);
++
++	s->tx_done_cnt++;
++}
++
++static void sipc_rx_callback(struct mbox_client *cl, void *data)
++{
++	struct ai35g_sipc *s = container_of(cl, struct ai35g_sipc, mcl);
++	struct sprd_smsg msg;
++	unsigned long flags;
++
++	memcpy(&msg, data, sizeof(msg));
++	spin_lock_irqsave(&s->rx_lock, flags);
++	kfifo_put(&s->rx_fifo, msg);
++	spin_unlock_irqrestore(&s->rx_lock, flags);
++	schedule_work(&s->rx_work);
++}
++
++static void sipc_drain_sbuf_text(struct sbuf_ch *sb, const char *tag, bool log_it)
++{
++	struct sbuf_ring_state *r = &sb->rings[0];
++	u32 rd, wr, avail, chunk;
++	char tmp[256];
++
++	if (!sb->ready)
++		return;
++	mutex_lock(&r->rx_lock);
++	rd = readl(&r->hdr->rxbuf_rdptr);
++	wr = readl(&r->hdr->rxbuf_wrptr);
++	avail = wr - rd;
++	if (!avail) {
++		mutex_unlock(&r->rx_lock);
++		return;
++	}
++	if (avail > r->rx_size) {
++		rd = wr;
++		writel(rd, &r->hdr->rxbuf_rdptr);
++		wmb();
++		mutex_unlock(&r->rx_lock);
++		sipc_queue_tx(sb->ch, SMSG_TYPE_EVENT, SMSG_EVENT_SBUF_RDPTR, 0);
++		return;
++	}
++	while (avail) {
++		u32 off = rd % r->rx_size;
++
++		chunk = min3(avail, r->rx_size - off, (u32)(sizeof(tmp) - 1));
++		if (log_it) {
++			memcpy_fromio(tmp, r->rx_virt + off, chunk);
++			tmp[chunk] = '\0';
++			dev_info(g_sipc->dev, "CP2 %s: %s\n", tag, tmp);
++		}
++		rd += chunk;
++		avail -= chunk;
++	}
++	writel(rd, &r->hdr->rxbuf_rdptr);
++	wmb();
++	mutex_unlock(&r->rx_lock);
++	sipc_queue_tx(sb->ch, SMSG_TYPE_EVENT, SMSG_EVENT_SBUF_RDPTR, 0);
++}
++
++static void sipc_log_work_fn(struct work_struct *work)
++{
++	struct sbuf_ch *sb = find_sbuf(AI35G_SMSG_CH_LOG);
++
++	if (sb)
++		sipc_drain_sbuf_text(sb, "LOG", false);
++}
++
++static void sipc_handle_sbuf_msg(struct sbuf_ch *sb, const struct sprd_smsg *m)
++{
++	switch (m->type) {
++	case SMSG_TYPE_OPEN:
++		if (sb->ready)
++			sb->ready = false;
++		sb->opened = true;
++		sipc_queue_tx(sb->ch, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
++		break;
++	case SMSG_TYPE_CLOSE:
++		sb->ready = false;
++		sb->opened = false;
++		sipc_queue_tx(sb->ch, SMSG_TYPE_CLOSE, SMSG_CLOSE_MAGIC, 0);
++		break;
++	case SMSG_TYPE_CMD:
++		if (m->flag == SMSG_CMD_SBUF_INIT) {
++			sb->ready = true;
++			sipc_queue_tx(sb->ch, SMSG_TYPE_DONE,
++				      SMSG_DONE_SBUF_INIT, sb->mapped_addr);
++			dev_info(g_sipc->dev,
++				 "sbuf ch=%u READY mapped=0x%08x size=0x%x\n",
++				 sb->ch, sb->mapped_addr, sb->smem_size);
++		}
++		break;
++	case SMSG_TYPE_EVENT:
++		if (m->flag == SMSG_EVENT_SBUF_WRPTR && m->value < sb->ringnr) {
++			if (sb->ch == AI35G_SMSG_CH_LOG) {
++				schedule_work(&g_sipc->log_work);
++			} else if (sb->ch == AI35G_SMSG_CH_ASSERT) {
++				sipc_drain_sbuf_text(sb, "ASSERT", true);
++			} else if (sb->ch == AI35G_SMSG_CH_LOOPCHECK) {
++				sipc_drain_sbuf_text(sb, "LOOPCHECK", true);
++			} else {
++				struct sbuf_ring_state *r = &sb->rings[m->value];
++
++				if (r->rx_cb)
++					r->rx_cb(r->rx_priv);
++			}
++		}
++		break;
++	default:
++		break;
++	}
++}
++
++static void sipc_handle_blk_msg(struct swcnblk_ch *bc, const struct sprd_smsg *m)
++{
++	switch (m->type) {
++	case SMSG_TYPE_OPEN:
++		bc->ready = false;
++		bc->opened = true;
++		sipc_queue_tx(bc->ch, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
++		break;
++	case SMSG_TYPE_CLOSE:
++		bc->ready = false;
++		bc->opened = false;
++		sipc_queue_tx(bc->ch, SMSG_TYPE_CLOSE, SMSG_CLOSE_MAGIC, 0);
++		break;
++	case SMSG_TYPE_CMD:
++		if (m->flag == SMSG_CMD_SWCNBLK_INIT) {
++			bc->ready = true;
++			sipc_queue_tx(bc->ch, SMSG_TYPE_DONE,
++				      SMSG_DONE_SWCNBLK_INIT, bc->mapped_addr);
++			dev_info(g_sipc->dev,
++				 "swcnblk ch=%u READY mapped=0x%08x size=0x%x\n",
++				 bc->ch, bc->mapped_addr, bc->smem_size);
++		}
++		break;
++	case SMSG_TYPE_EVENT:
++		if (m->flag == SMSG_EVENT_SWCNBLK_SEND && bc->cb)
++			bc->cb(AI35G_SWCNBLK_EVT_RECV, bc->cb_priv);
++		else if (m->flag == SMSG_EVENT_SWCNBLK_RELEASE && bc->cb)
++			bc->cb(AI35G_SWCNBLK_EVT_FREE, bc->cb_priv);
++		break;
++	default:
++		break;
++	}
++}
++
++static void sipc_rx_work_fn(struct work_struct *work)
++{
++	struct ai35g_sipc *s = container_of(work, struct ai35g_sipc, rx_work);
++	struct sprd_smsg msg;
++	unsigned long flags;
++
++	while (1) {
++		struct sbuf_ch *sb;
++		struct swcnblk_ch *bc;
++
++		spin_lock_irqsave(&s->rx_lock, flags);
++		if (!kfifo_get(&s->rx_fifo, &msg)) {
++			spin_unlock_irqrestore(&s->rx_lock, flags);
++			break;
++		}
++		spin_unlock_irqrestore(&s->rx_lock, flags);
++
++		dev_dbg(s->dev,
++			"smsg RX[%u]: ch=%u type=%u flag=0x%04x val=0x%08x\n",
++				 s->rx_cnt, msg.channel, msg.type,
++				 msg.flag, msg.value);
++		s->rx_cnt++;
++
++		sb = find_sbuf(msg.channel);
++		if (sb) {
++			sipc_handle_sbuf_msg(sb, &msg);
++			continue;
++		}
++		bc = find_blk(msg.channel);
++		if (bc) {
++			sipc_handle_blk_msg(bc, &msg);
++			continue;
++		}
++		dev_info(s->dev, "smsg RX unhandled ch=%u type=%u flag=0x%04x val=0x%08x\n",
++			 msg.channel, msg.type, msg.flag, msg.value);
++	}
++}
++
++static void sipc_reset_smem(struct ai35g_sipc *s)
++{
++	int i, j;
++
++	memset_io(s->smem, 0, AI35G_SIPC_SMEM_SIZE);
++	s->smem_used = 0;
++
++	/* Initialize all sbuf rings */
++	for (i = 0; i < MAX_SBUF_CH; i++) {
++		struct sbuf_ch *sb = &s->sbufs[i];
++		struct sbuf_smem_hdr __iomem *sh;
++		u32 hsize = sizeof(struct sbuf_smem_hdr) +
++			    sizeof(struct sbuf_ring_hdr) * sb->ringnr;
++		u32 total = hsize + (sb->tx_sz + sb->rx_sz) * sb->ringnr;
++		u32 off = ALIGN(s->smem_used, 64);
++
++		sb->smem_off = off;
++		sb->smem_size = total;
++		sb->mapped_addr = AI35G_SIPC_SMEM_MAPPED_BASE + off;
++		sb->opened = false;
++		sb->ready = false;
++		s->smem_used = off + total;
++
++		sh = s->smem + off;
++		writel(sb->ringnr, &sh->ringnr);
++		for (j = 0; j < sb->ringnr; j++) {
++			u32 tx_off = hsize + (sb->tx_sz + sb->rx_sz) * j;
++			u32 rx_off = tx_off + sb->tx_sz;
++			struct sbuf_ring_hdr __iomem *rh = &sh->headers[j];
++
++			writel(sb->mapped_addr + tx_off, &rh->txbuf_addr);
++			writel(sb->tx_sz, &rh->txbuf_size);
++			writel(0, &rh->txbuf_rdptr);
++			writel(0, &rh->txbuf_wrptr);
++			writel(sb->mapped_addr + rx_off, &rh->rxbuf_addr);
++			writel(sb->rx_sz, &rh->rxbuf_size);
++			writel(0, &rh->rxbuf_rdptr);
++			writel(0, &rh->rxbuf_wrptr);
++
++			sb->rings[j].hdr = rh;
++			sb->rings[j].tx_virt = s->smem + off + tx_off;
++			sb->rings[j].rx_virt = s->smem + off + rx_off;
++			sb->rings[j].tx_size = sb->tx_sz;
++			sb->rings[j].rx_size = sb->rx_sz;
++		}
++	}
++
++	/* Initialize all swcnblk rings + pools */
++	for (i = 0; i < MAX_BLK_CH; i++) {
++		struct swcnblk_ch *bc = &s->blks[i];
++		u32 hsize = sizeof(struct swcnblk_hdr);
++		u32 hesize = bc->tx_cnt * bc->tx_sz + bc->rx_cnt * bc->rx_sz;
++		u32 blks_bytes = 2 * (bc->tx_cnt + bc->rx_cnt) *
++				 sizeof(struct swcnblk_hw_blk);
++		u32 total = hsize + hesize + blks_bytes;
++		u32 off = ALIGN(s->smem_used, 64);
++		u32 r_tx_off = hsize + hesize;
++		u32 r_rx_off = r_tx_off + bc->tx_cnt * sizeof(struct swcnblk_hw_blk);
++		u32 p_tx_off = r_rx_off + bc->rx_cnt * sizeof(struct swcnblk_hw_blk);
++		u32 p_rx_off = p_tx_off + bc->tx_cnt * sizeof(struct swcnblk_hw_blk);
++		u32 tx_addr, rx_addr;
++
++		bc->smem_off = off;
++		bc->smem_size = total;
++		bc->mapped_addr = AI35G_SIPC_SMEM_MAPPED_BASE + off;
++		bc->opened = false;
++		bc->ready = false;
++		s->smem_used = off + total;
++
++		bc->hdr = s->smem + off;
++		tx_addr = bc->mapped_addr + hsize;
++		rx_addr = tx_addr + bc->tx_cnt * bc->tx_sz;
++
++		writel(tx_addr, &bc->hdr->ring.txblk_addr);
++		writel(bc->tx_cnt, &bc->hdr->ring.txblk_count);
++		writel(bc->tx_sz, &bc->hdr->ring.txblk_size);
++		writel(bc->mapped_addr + r_tx_off, &bc->hdr->ring.txblk_blks);
++		writel(0, &bc->hdr->ring.txblk_rdptr);
++		writel(0, &bc->hdr->ring.txblk_wrptr);
++		writel(rx_addr, &bc->hdr->ring.rxblk_addr);
++		writel(bc->rx_cnt, &bc->hdr->ring.rxblk_count);
++		writel(bc->rx_sz, &bc->hdr->ring.rxblk_size);
++		writel(bc->mapped_addr + r_rx_off, &bc->hdr->ring.rxblk_blks);
++		writel(0, &bc->hdr->ring.rxblk_rdptr);
++		writel(0, &bc->hdr->ring.rxblk_wrptr);
++
++		writel(tx_addr, &bc->hdr->pool.txblk_addr);
++		writel(bc->tx_cnt, &bc->hdr->pool.txblk_count);
++		writel(bc->tx_sz, &bc->hdr->pool.txblk_size);
++		writel(bc->mapped_addr + p_tx_off, &bc->hdr->pool.txblk_blks);
++		writel(0, &bc->hdr->pool.txblk_rdptr);
++		writel(bc->tx_cnt, &bc->hdr->pool.txblk_wrptr);
++		writel(rx_addr, &bc->hdr->pool.rxblk_addr);
++		writel(bc->rx_cnt, &bc->hdr->pool.rxblk_count);
++		writel(bc->rx_sz, &bc->hdr->pool.rxblk_size);
++		writel(bc->mapped_addr + p_rx_off, &bc->hdr->pool.rxblk_blks);
++		writel(0, &bc->hdr->pool.rxblk_rdptr);
++		writel(bc->rx_cnt, &bc->hdr->pool.rxblk_wrptr);
++
++		bc->tx_virt = s->smem + off + hsize;
++		bc->rx_virt = bc->tx_virt + bc->tx_cnt * bc->tx_sz;
++		bc->r_txblks = s->smem + off + r_tx_off;
++		bc->r_rxblks = s->smem + off + r_rx_off;
++		bc->p_txblks = s->smem + off + p_tx_off;
++		bc->p_rxblks = s->smem + off + p_rx_off;
++
++		for (j = 0; j < bc->tx_cnt; j++) {
++			writel(tx_addr + j * bc->tx_sz, &bc->p_txblks[j].addr);
++			writel(bc->tx_sz, &bc->p_txblks[j].length);
++		}
++		for (j = 0; j < bc->rx_cnt; j++) {
++			writel(rx_addr + j * bc->rx_sz, &bc->p_rxblks[j].addr);
++			writel(bc->rx_sz, &bc->p_rxblks[j].length);
++		}
++	}
++
++	wmb();
++	dev_info(s->dev, "SIPC smem laid out: used=0x%x / 0x%x bytes\n",
++		 s->smem_used, AI35G_SIPC_SMEM_SIZE);
++}
++
++int ai35g_sipc_init(struct device *dev)
++{
++	struct ai35g_sipc *s;
++	int i, j;
++
++	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
++	if (!s)
++		return -ENOMEM;
++
++	s->dev = dev;
++	spin_lock_init(&s->rx_lock);
++	spin_lock_init(&s->tx_lock);
++	INIT_KFIFO(s->rx_fifo);
++	INIT_KFIFO(s->tx_fifo);
++	INIT_WORK(&s->rx_work, sipc_rx_work_fn);
++	INIT_WORK(&s->tx_work, sipc_tx_work_fn);
++	INIT_WORK(&s->log_work, sipc_log_work_fn);
++
++	s->smem = devm_ioremap(dev, AI35G_SIPC_SMEM_BASE, AI35G_SIPC_SMEM_SIZE);
++	if (!s->smem)
++		return -ENOMEM;
++
++	for (i = 0; i < MAX_SBUF_CH; i++) {
++		s->sbufs[i].ch = sbuf_defs[i].ch;
++		s->sbufs[i].ringnr = sbuf_defs[i].ringnr;
++		s->sbufs[i].tx_sz = sbuf_defs[i].tx_sz;
++		s->sbufs[i].rx_sz = sbuf_defs[i].rx_sz;
++		s->sbufs[i].rings = devm_kcalloc(dev, sbuf_defs[i].ringnr,
++						 sizeof(struct sbuf_ring_state),
++						 GFP_KERNEL);
++		if (!s->sbufs[i].rings)
++			return -ENOMEM;
++		for (j = 0; j < sbuf_defs[i].ringnr; j++) {
++			mutex_init(&s->sbufs[i].rings[j].tx_lock);
++			mutex_init(&s->sbufs[i].rings[j].rx_lock);
++		}
++	}
++	for (i = 0; i < MAX_BLK_CH; i++) {
++		s->blks[i].ch = blk_defs[i].ch;
++		s->blks[i].tx_cnt = blk_defs[i].tx_cnt;
++		s->blks[i].tx_sz = blk_defs[i].tx_sz;
++		s->blks[i].rx_cnt = blk_defs[i].rx_cnt;
++		s->blks[i].rx_sz = blk_defs[i].rx_sz;
++		spin_lock_init(&s->blks[i].lock);
++	}
++
++	s->mcl.dev = dev;
++	s->mcl.rx_callback = sipc_rx_callback;
++	s->mcl.tx_done = sipc_tx_done;
++	s->mcl.tx_block = true;
++	s->mcl.tx_tout = 200;
++
++	g_sipc = s;
++	dev_info(dev, "ai35g_wcn_sipc initialized (smem=0x%x+0x%x)\n",
++		 AI35G_SIPC_SMEM_BASE, AI35G_SIPC_SMEM_SIZE);
++	return 0;
++}
++
++void ai35g_sipc_prepare_boot(void)
++{
++	struct ai35g_sipc *s = g_sipc;
++
++	if (!s)
++		return;
++	s->cp_ready = false;
++	s->rx_cnt = 0;
++	s->tx_cnt = 0;
++	s->tx_done_cnt = 0;
++	s->tx_err_cnt = 0;
++	sipc_reset_smem(s);
++
++	if (!s->mchan) {
++		s->mchan = mbox_request_channel(&s->mcl, 0);
++		if (IS_ERR(s->mchan)) {
++			dev_err(s->dev, "mbox_request_channel failed: %ld\n",
++				PTR_ERR(s->mchan));
++			s->mchan = NULL;
++			return;
++		}
++		s->mbox_active = true;
++		dev_info(s->dev, "mailbox channel requested successfully\n");
++	}
++	/* Also proactively send OPEN on all expected WCN channels */
++	{
++		int i;
++
++		for (i = 0; i < MAX_SBUF_CH; i++)
++			sipc_queue_tx(s->sbufs[i].ch, SMSG_TYPE_OPEN,
++				      SMSG_OPEN_MAGIC, 0);
++		for (i = 0; i < MAX_BLK_CH; i++)
++			sipc_queue_tx(s->blks[i].ch, SMSG_TYPE_OPEN,
++				      SMSG_OPEN_MAGIC, 0);
++	}
++}
++
++void ai35g_sipc_on_cp_ready(void)
++{
++	if (!g_sipc)
++		return;
++	g_sipc->cp_ready = true;
++	ai35g_bt_set_cp_ready(true);
++	ai35g_wifi_set_cp_ready(g_sipc->dev, true);
++}
++
++void ai35g_sipc_on_power_off(void)
++{
++	struct ai35g_sipc *s = g_sipc;
++	int i;
++
++	if (!s)
++		return;
++	s->cp_ready = false;
++	ai35g_wifi_set_cp_ready(NULL, false);
++	ai35g_bt_set_cp_ready(false);
++	for (i = 0; i < MAX_SBUF_CH; i++) {
++		s->sbufs[i].opened = false;
++		s->sbufs[i].ready = false;
++	}
++	for (i = 0; i < MAX_BLK_CH; i++) {
++		s->blks[i].opened = false;
++		s->blks[i].ready = false;
++	}
++	if (s->mchan) {
++		cancel_work_sync(&s->rx_work);
++		cancel_work_sync(&s->tx_work);
++		cancel_work_sync(&s->log_work);
++		mbox_free_channel(s->mchan);
++		s->mchan = NULL;
++		s->mbox_active = false;
++	}
++}
++
++void ai35g_sipc_remove(void)
++{
++	ai35g_sipc_on_power_off();
++	g_sipc = NULL;
++}
++
++int ai35g_sipc_dump_status(char *buf, size_t size)
++{
++	struct ai35g_sipc *s = g_sipc;
++	int i, n;
++
++	if (!s)
++		return scnprintf(buf, size, "sipc=none\n");
++	n = scnprintf(buf, size,
++		      "sipc: mbox=%d rx=%u tx=%u txdone=%u txerr=%u cp_ready=%d\n",
++		      s->mbox_active ? 1 : 0, s->rx_cnt, s->tx_cnt,
++		      s->tx_done_cnt, s->tx_err_cnt, s->cp_ready ? 1 : 0);
++	for (i = 0; i < MAX_SBUF_CH; i++)
++		n += scnprintf(buf + n, size - n,
++			       "  sbuf ch=%u open=%d ready=%d mapped=0x%08x\n",
++			       s->sbufs[i].ch, s->sbufs[i].opened,
++			       s->sbufs[i].ready, s->sbufs[i].mapped_addr);
++	for (i = 0; i < MAX_BLK_CH; i++)
++		n += scnprintf(buf + n, size - n,
++			       "  sblk ch=%u open=%d ready=%d mapped=0x%08x\n",
++			       s->blks[i].ch, s->blks[i].opened,
++			       s->blks[i].ready, s->blks[i].mapped_addr);
++	return n;
++}
++
++bool ai35g_sbuf_is_ready(u8 ch)
++{
++	struct sbuf_ch *sb = find_sbuf(ch);
++
++	return sb && sb->ready;
++}
++EXPORT_SYMBOL_GPL(ai35g_sbuf_is_ready);
++
++int ai35g_sbuf_set_rx_cb(u8 ch, u32 bufid, ai35g_sbuf_rx_cb cb, void *priv)
++{
++	struct sbuf_ch *sb = find_sbuf(ch);
++
++	if (!sb || bufid >= sb->ringnr)
++		return -EINVAL;
++	sb->rings[bufid].rx_cb = cb;
++	sb->rings[bufid].rx_priv = priv;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_sbuf_set_rx_cb);
++
++int ai35g_sbuf_write(u8 ch, u32 bufid, const void *data, u32 len)
++{
++	struct sbuf_ch *sb = find_sbuf(ch);
++	struct sbuf_ring_state *r;
++	u32 rd, wr, free_sz, left = len, done = 0;
++	const u8 *src = data;
++
++	if (!sb || !sb->ready || bufid >= sb->ringnr)
++		return -ENODEV;
++	r = &sb->rings[bufid];
++
++	mutex_lock(&r->tx_lock);
++	rd = readl(&r->hdr->txbuf_rdptr);
++	wr = readl(&r->hdr->txbuf_wrptr);
++	free_sz = r->tx_size - (wr - rd);
++	if (free_sz > r->tx_size)
++		free_sz = 0;
++	if (left > free_sz)
++		left = free_sz;
++
++	while (left) {
++		u32 off = wr % r->tx_size;
++		u32 chunk = min(left, r->tx_size - off);
++
++		memcpy_toio(r->tx_virt + off, src + done, chunk);
++		wr += chunk;
++		done += chunk;
++		left -= chunk;
++	}
++	wmb();
++	writel(wr, &r->hdr->txbuf_wrptr);
++	wmb();
++	mutex_unlock(&r->tx_lock);
++
++	if (done)
++		sipc_queue_tx(ch, SMSG_TYPE_EVENT, SMSG_EVENT_SBUF_WRPTR, bufid);
++	return done;
++}
++EXPORT_SYMBOL_GPL(ai35g_sbuf_write);
++
++int ai35g_sbuf_read(u8 ch, u32 bufid, void *data, u32 len)
++{
++	struct sbuf_ch *sb = find_sbuf(ch);
++	struct sbuf_ring_state *r;
++	u32 rd, wr, avail, left = len, done = 0;
++	u8 *dst = data;
++
++	if (!sb || !sb->ready || bufid >= sb->ringnr)
++		return -ENODEV;
++	r = &sb->rings[bufid];
++
++	mutex_lock(&r->rx_lock);
++	rd = readl(&r->hdr->rxbuf_rdptr);
++	wr = readl(&r->hdr->rxbuf_wrptr);
++	avail = wr - rd;
++	if (!avail) {
++		mutex_unlock(&r->rx_lock);
++		return 0;
++	}
++	if (left > avail)
++		left = avail;
++
++	while (left) {
++		u32 off = rd % r->rx_size;
++		u32 chunk = min(left, r->rx_size - off);
++
++		memcpy_fromio(dst + done, r->rx_virt + off, chunk);
++		rd += chunk;
++		done += chunk;
++		left -= chunk;
++	}
++	wmb();
++	writel(rd, &r->hdr->rxbuf_rdptr);
++	wmb();
++	mutex_unlock(&r->rx_lock);
++
++	if (done)
++		sipc_queue_tx(ch, SMSG_TYPE_EVENT, SMSG_EVENT_SBUF_RDPTR, bufid);
++	return done;
++}
++EXPORT_SYMBOL_GPL(ai35g_sbuf_read);
++
++bool ai35g_swcnblk_is_ready(u8 ch)
++{
++	struct swcnblk_ch *bc = find_blk(ch);
++
++	return bc && bc->ready;
++}
++EXPORT_SYMBOL_GPL(ai35g_swcnblk_is_ready);
++
++int ai35g_swcnblk_set_cb(u8 ch, ai35g_swcnblk_cb cb, void *priv)
++{
++	struct swcnblk_ch *bc = find_blk(ch);
++
++	if (!bc)
++		return -EINVAL;
++	bc->cb = cb;
++	bc->cb_priv = priv;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_swcnblk_set_cb);
++
++int ai35g_swcnblk_get(u8 ch, struct ai35g_swcnblk_desc *blk, u32 timeout_ms)
++{
++	struct swcnblk_ch *bc = find_blk(ch);
++	unsigned long deadline = jiffies + msecs_to_jiffies(timeout_ms);
++	u32 rd, wr, slot, addr, base_addr;
++
++	if (!bc || !bc->ready)
++		return -ENODEV;
++	base_addr = bc->mapped_addr + sizeof(struct swcnblk_hdr);
++	do {
++		unsigned long flags;
++
++		spin_lock_irqsave(&bc->lock, flags);
++		rd = readl(&bc->hdr->pool.txblk_rdptr);
++		wr = readl(&bc->hdr->pool.txblk_wrptr);
++		if (rd != wr) {
++			slot = rd % bc->tx_cnt;
++			addr = readl(&bc->p_txblks[slot].addr);
++			blk->addr = addr;
++			blk->length = readl(&bc->p_txblks[slot].length);
++			blk->idx = (addr - base_addr) / bc->tx_sz;
++			blk->virt = bc->tx_virt + (addr - base_addr);
++			writel(rd + 1, &bc->hdr->pool.txblk_rdptr);
++			wmb();
++			spin_unlock_irqrestore(&bc->lock, flags);
++			return 0;
++		}
++		spin_unlock_irqrestore(&bc->lock, flags);
++		if (timeout_ms)
++			usleep_range(200, 500);
++	} while (timeout_ms && time_before(jiffies, deadline));
++	return -EBUSY;
++}
++EXPORT_SYMBOL_GPL(ai35g_swcnblk_get);
++
++int ai35g_swcnblk_send(u8 ch, struct ai35g_swcnblk_desc *blk)
++{
++	struct swcnblk_ch *bc = find_blk(ch);
++	unsigned long flags;
++	u32 wr, slot;
++
++	if (!bc || !bc->ready)
++		return -ENODEV;
++	wmb();
++	spin_lock_irqsave(&bc->lock, flags);
++	wr = readl(&bc->hdr->ring.txblk_wrptr);
++	slot = wr % bc->tx_cnt;
++	writel(blk->addr, &bc->r_txblks[slot].addr);
++	writel(blk->length, &bc->r_txblks[slot].length);
++	wmb();
++	writel(wr + 1, &bc->hdr->ring.txblk_wrptr);
++	wmb();
++	spin_unlock_irqrestore(&bc->lock, flags);
++
++	sipc_queue_tx(ch, SMSG_TYPE_EVENT, SMSG_EVENT_SWCNBLK_SEND, 0);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_swcnblk_send);
++
++int ai35g_swcnblk_recv(u8 ch, struct ai35g_swcnblk_desc *blk)
++{
++	struct swcnblk_ch *bc = find_blk(ch);
++	unsigned long flags;
++	u32 rd, wr, slot, addr, rx_base;
++
++	if (!bc || !bc->ready || !bc->rx_cnt)
++		return -ENODATA;
++	rx_base = bc->mapped_addr + sizeof(struct swcnblk_hdr) +
++		  bc->tx_cnt * bc->tx_sz;
++	spin_lock_irqsave(&bc->lock, flags);
++	rd = readl(&bc->hdr->ring.rxblk_rdptr);
++	wr = readl(&bc->hdr->ring.rxblk_wrptr);
++	if (rd == wr) {
++		spin_unlock_irqrestore(&bc->lock, flags);
++		return -ENODATA;
++	}
++	slot = rd % bc->rx_cnt;
++	addr = readl(&bc->r_rxblks[slot].addr);
++	blk->addr = addr;
++	blk->length = readl(&bc->r_rxblks[slot].length);
++	blk->idx = (addr - rx_base) / bc->rx_sz;
++	blk->virt = bc->rx_virt + (addr - rx_base);
++	writel(rd + 1, &bc->hdr->ring.rxblk_rdptr);
++	rmb();
++	spin_unlock_irqrestore(&bc->lock, flags);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_swcnblk_recv);
++
++int ai35g_swcnblk_release(u8 ch, struct ai35g_swcnblk_desc *blk)
++{
++	struct swcnblk_ch *bc = find_blk(ch);
++	unsigned long flags;
++	u32 wr, slot;
++
++	if (!bc || !bc->ready || !bc->rx_cnt)
++		return -ENODEV;
++	spin_lock_irqsave(&bc->lock, flags);
++	wr = readl(&bc->hdr->pool.rxblk_wrptr);
++	slot = wr % bc->rx_cnt;
++	writel(blk->addr, &bc->p_rxblks[slot].addr);
++	writel(bc->rx_sz, &bc->p_rxblks[slot].length);
++	wmb();
++	writel(wr + 1, &bc->hdr->pool.rxblk_wrptr);
++	wmb();
++	spin_unlock_irqrestore(&bc->lock, flags);
++
++	sipc_queue_tx(ch, SMSG_TYPE_EVENT, SMSG_EVENT_SWCNBLK_RELEASE, 0);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ai35g_swcnblk_release);
+diff --git a/drivers/misc/ai35g_wifi.c b/drivers/misc/ai35g_wifi.c
+new file mode 100644
+index 000000000..f7c8aca09
+--- /dev/null
++++ b/drivers/misc/ai35g_wifi.c
+@@ -0,0 +1,1104 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Native Linux cfg80211 Wi-Fi driver (wlan0) for UNISOC Marlin2 integrated CP2
++ * over SIPC swcnblk (ch=7 CMD/RSP/EVENT, ch=8 DATA RX/TX, 32-byte swcnblk prefix).
++ *
++ * Wire protocol reverse-engineered directly from stock Sharkle sprdwl_ng.ko.
++ */
++
++#include <linux/completion.h>
++#include <linux/etherdevice.h>
++#include <linux/ieee80211.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/jiffies.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/netdevice.h>
++#include <linux/skbuff.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/timer.h>
++#include <linux/workqueue.h>
++#include <net/cfg80211.h>
++
++#include "ai35g_wcn.h"
++
++#define WCN_BLK_PREFIX		0x20U
++
++/* Common header byte[0] bits */
++#define WCN_TYPE_CMD		0
++#define WCN_TYPE_EVENT		1
++#define WCN_TYPE_DATA		2
++
++#define WCN_MODE_NONE		0
++#define WCN_MODE_STA		1
++
++/* Command IDs (ch=7) */
++#define WIFI_CMD_GET_INFO	0x01
++#define WIFI_CMD_OPEN		0x03
++#define WIFI_CMD_CLOSE		0x04
++#define WIFI_CMD_CONNECT	0x0a
++#define WIFI_CMD_SCAN		0x0b
++#define WIFI_CMD_DISCONNECT	0x0d
++#define WIFI_CMD_KEY		0x0e
++#define WIFI_CMD_SET_IE		0x19
++
++/* Subcommands / IE types */
++#define WIFI_KEY_SET_DEF	2
++#define WIFI_KEY_ADD		3
++#define WIFI_KEY_DEL		4
++
++#define WIFI_IE_PROBE_REQ	1
++#define WIFI_IE_ASSOC_REQ	3
++
++/* Event IDs (ch=7) */
++#define WIFI_EVENT_CONNECT	0x80
++#define WIFI_EVENT_DISCONNECT	0x81
++#define WIFI_EVENT_SCAN_DONE	0x82
++#define WIFI_EVENT_MGMT_FRAME	0x83
++
++/* Data packet subtypes (byte[1] & 0xe0 on ch=8) */
++#define WIFI_DATA_NORMAL	0x00
++#define WIFI_DATA_MGMT		0x40
++
++#define WIFI_TX_DATA_OFFSET	2
++#define WIFI_CMD_TIMEOUT_MS	4000
++#define WIFI_MAX_PKT_LEN	1984
++
++struct wcn_common_hdr {
++	u8 type_mode;
++	u8 id_off;
++	__le16 plen;
++} __packed;
++
++struct wcn_cmd_hdr {
++	struct wcn_common_hdr common;
++	__le32 mstime;
++	s8 status;
++	u8 rsv[3];
++} __packed;
++
++struct wcn_data_hdr {
++	struct wcn_common_hdr common;
++	u32 rsv;
++} __packed;
++
++struct wcn_cmd_connect {
++	__le32 wpa_versions;
++	u8 bssid[ETH_ALEN];
++	u8 channel;
++	u8 auth_type;
++	u8 pairwise_cipher;
++	u8 group_cipher;
++	u8 key_mgmt;
++	u8 mfp_enable;
++	u8 psk_len;
++	u8 ssid_len;
++	u8 psk[32];
++	u8 ssid[32];
++} __packed;
++
++struct wcn_mgmt_meta {
++	u8 type;
++	u8 channel;
++	s8 signal;
++	u8 rsv[7];
++	__le16 len;
++} __packed;
++
++struct ai35g_wifi {
++	struct device *parent;
++	struct wiphy *wiphy;
++	struct net_device *ndev;
++	struct wireless_dev wdev;
++
++	struct work_struct cmd_rx_work;
++	struct work_struct data_rx_work;
++	struct delayed_work scan_timeout_work;
++
++	struct mutex cmd_lock;
++	struct completion cmd_done;
++	u8 pending_cmd_id;
++	bool waiting_rsp;
++	s8 rsp_status;
++	u8 rsp_buf[512];
++	u16 rsp_len;
++
++	struct mutex state_lock;
++	struct cfg80211_scan_request *scan_req;
++	bool opened;
++	bool connected;
++	u8 bssid[ETH_ALEN];
++	s8 last_rssi;
++	u8 mac[ETH_ALEN];
++};
++
++static struct ai35g_wifi *g_wifi;
++static DEFINE_MUTEX(g_wifi_reg_lock);
++
++static struct ieee80211_channel ai35g_2ghz_channels[] = {
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2412, .hw_value = 1 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2417, .hw_value = 2 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2422, .hw_value = 3 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2427, .hw_value = 4 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2432, .hw_value = 5 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2437, .hw_value = 6 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2442, .hw_value = 7 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2447, .hw_value = 8 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2452, .hw_value = 9 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2457, .hw_value = 10 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2462, .hw_value = 11 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2467, .hw_value = 12 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2472, .hw_value = 13 },
++	{ .band = NL80211_BAND_2GHZ, .center_freq = 2484, .hw_value = 14 },
++};
++
++static struct ieee80211_rate ai35g_rates[] = {
++	{ .bitrate = 10, .hw_value = 2 },
++	{ .bitrate = 20, .hw_value = 4 },
++	{ .bitrate = 55, .hw_value = 11 },
++	{ .bitrate = 110, .hw_value = 22 },
++	{ .bitrate = 60, .hw_value = 12 },
++	{ .bitrate = 90, .hw_value = 18 },
++	{ .bitrate = 120, .hw_value = 24 },
++	{ .bitrate = 180, .hw_value = 36 },
++	{ .bitrate = 240, .hw_value = 48 },
++	{ .bitrate = 360, .hw_value = 72 },
++	{ .bitrate = 480, .hw_value = 96 },
++	{ .bitrate = 540, .hw_value = 108 },
++};
++
++static const u32 ai35g_cipher_suites[] = {
++	WLAN_CIPHER_SUITE_WEP40,
++	WLAN_CIPHER_SUITE_WEP104,
++	WLAN_CIPHER_SUITE_TKIP,
++	WLAN_CIPHER_SUITE_CCMP,
++	WLAN_CIPHER_SUITE_AES_CMAC,
++};
++
++static struct ieee80211_supported_band ai35g_band_2ghz = {
++	.band = NL80211_BAND_2GHZ,
++	.channels = ai35g_2ghz_channels,
++	.n_channels = ARRAY_SIZE(ai35g_2ghz_channels),
++	.bitrates = ai35g_rates,
++	.n_bitrates = ARRAY_SIZE(ai35g_rates),
++	.ht_cap = {
++		.ht_supported = true,
++		.cap = IEEE80211_HT_CAP_SGI_20 | IEEE80211_HT_CAP_MAX_AMSDU,
++		.ampdu_factor = IEEE80211_HT_MAX_AMPDU_64K,
++		.ampdu_density = IEEE80211_HT_MPDU_DENSITY_16,
++		.mcs = {
++			.rx_mask = { 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
++			.rx_highest = cpu_to_le16(72),
++			.tx_params = IEEE80211_HT_MCS_TX_DEFINED,
++		},
++	},
++};
++
++static void ai35g_derive_wifi_mac(u8 mac[ETH_ALEN])
++{
++	const char *p = strstr(saved_command_line, "androidboot.serialno=");
++	u64 h = 0x84222325cbf29ce4ULL;
++	const char *s = p ? p + 21 : "ai35g-wifi";
++
++	while (*s && *s != ' ' && *s != '\n') {
++		h ^= (u8)*s++;
++		h *= 0x100000001b3ULL;
++	}
++	mac[0] = ((u8)(h & 0xff) & 0xfe) | 0x02; /* unicast + LAA */
++	mac[1] = (u8)((h >> 8) & 0xff);
++	mac[2] = (u8)((h >> 16) & 0xff);
++	mac[3] = (u8)((h >> 24) & 0xff);
++	mac[4] = (u8)((h >> 32) & 0xff);
++	mac[5] = (u8)(((h >> 40) & 0xff) ^ 0x55);
++}
++
++static u8 ai35g_map_cipher(u32 suite)
++{
++	switch (suite) {
++	case WLAN_CIPHER_SUITE_WEP40:
++		return 1;
++	case WLAN_CIPHER_SUITE_WEP104:
++		return 2;
++	case WLAN_CIPHER_SUITE_TKIP:
++		return 3;
++	case WLAN_CIPHER_SUITE_CCMP:
++		return 4;
++	case WLAN_CIPHER_SUITE_AES_CMAC:
++		return 8;
++	default:
++		return 0;
++	}
++}
++
++static u8 ai35g_map_akm(u32 suite)
++{
++	switch (suite) {
++	case WLAN_AKM_SUITE_8021X:
++		return 1;
++	case WLAN_AKM_SUITE_PSK:
++		return 2;
++	case WLAN_AKM_SUITE_FT_8021X:
++		return 3;
++	case WLAN_AKM_SUITE_FT_PSK:
++		return 4;
++	case WLAN_AKM_SUITE_8021X_SHA256:
++		return 5;
++	case WLAN_AKM_SUITE_PSK_SHA256:
++		return 6;
++	default:
++		return 0;
++	}
++}
++
++static int ai35g_wifi_send_cmd(struct ai35g_wifi *w, u8 mode, u8 cmd_id,
++			       const void *payload, u16 payload_len,
++			       void *rsp_out, u16 *rsp_len_inout)
++{
++	struct ai35g_swcnblk_desc blk;
++	struct wcn_cmd_hdr hdr;
++	u16 total_len = sizeof(hdr) + payload_len;
++	unsigned long timeout;
++	int ret;
++
++	if (!ai35g_swcnblk_is_ready(AI35G_SMSG_CH_WIFI_CMD))
++		return -ENODEV;
++	if (total_len + WCN_BLK_PREFIX > 2048)
++		return -EMSGSIZE;
++
++	mutex_lock(&w->cmd_lock);
++
++	ret = ai35g_swcnblk_get(AI35G_SMSG_CH_WIFI_CMD, &blk, 1000);
++	if (ret) {
++		mutex_unlock(&w->cmd_lock);
++		dev_warn(w->parent, "wifi cmd 0x%02x: swcnblk_get failed %d\n", cmd_id, ret);
++		return ret;
++	}
++
++	memset(&hdr, 0, sizeof(hdr));
++	hdr.common.type_mode = (WCN_TYPE_CMD & 0x7) | BIT(4) | ((mode & 0x7) << 5);
++	hdr.common.id_off = cmd_id;
++	hdr.common.plen = cpu_to_le16(total_len);
++	hdr.mstime = cpu_to_le32(jiffies_to_msecs(jiffies));
++
++	memset_io(blk.virt, 0, WCN_BLK_PREFIX);
++	memcpy_toio(blk.virt + WCN_BLK_PREFIX, &hdr, sizeof(hdr));
++	if (payload_len && payload)
++		memcpy_toio(blk.virt + WCN_BLK_PREFIX + sizeof(hdr), payload, payload_len);
++	blk.length = total_len + WCN_BLK_PREFIX;
++
++	reinit_completion(&w->cmd_done);
++	w->pending_cmd_id = cmd_id;
++	w->waiting_rsp = true;
++	w->rsp_status = -EIO;
++	w->rsp_len = 0;
++
++	ret = ai35g_swcnblk_send(AI35G_SMSG_CH_WIFI_CMD, &blk);
++	if (ret) {
++		w->waiting_rsp = false;
++		mutex_unlock(&w->cmd_lock);
++		return ret;
++	}
++
++	timeout = wait_for_completion_timeout(&w->cmd_done,
++					      msecs_to_jiffies(WIFI_CMD_TIMEOUT_MS));
++	w->waiting_rsp = false;
++	if (!timeout) {
++		dev_warn(w->parent, "wifi cmd 0x%02x timed out\n", cmd_id);
++		mutex_unlock(&w->cmd_lock);
++		return -ETIMEDOUT;
++	}
++
++	ret = w->rsp_status ? -EIO : 0;
++	if (w->rsp_status)
++		dev_warn(w->parent, "wifi cmd 0x%02x status=%d\n", cmd_id, w->rsp_status);
++	if (!ret && rsp_out && rsp_len_inout) {
++		u16 copy_len = min(*rsp_len_inout, w->rsp_len);
++
++		memcpy(rsp_out, w->rsp_buf, copy_len);
++		*rsp_len_inout = copy_len;
++	}
++
++	mutex_unlock(&w->cmd_lock);
++	return ret;
++}
++
++static void ai35g_wifi_finish_scan(struct ai35g_wifi *w, bool aborted)
++{
++	struct cfg80211_scan_request *req;
++
++	cancel_delayed_work(&w->scan_timeout_work);
++	mutex_lock(&w->state_lock);
++	req = w->scan_req;
++	w->scan_req = NULL;
++	mutex_unlock(&w->state_lock);
++
++	if (req) {
++		struct cfg80211_scan_info info = { .aborted = aborted };
++
++		cfg80211_scan_done(req, &info);
++	}
++}
++
++static void ai35g_wifi_scan_timeout_fn(struct work_struct *work)
++{
++	struct ai35g_wifi *w = container_of(to_delayed_work(work),
++					    struct ai35g_wifi, scan_timeout_work);
++
++	dev_warn(w->parent, "wifi scan timeout, completing aborted\n");
++	ai35g_wifi_finish_scan(w, true);
++}
++
++static void ai35g_wifi_report_mgmt(struct ai35g_wifi *w,
++				   const struct wcn_mgmt_meta *meta,
++				   const u8 *frame, u16 frame_len)
++{
++	int freq;
++	struct ieee80211_channel *chan;
++	struct cfg80211_bss *bss;
++
++	if (!w->wiphy || frame_len < 24)
++		return;
++	freq = ieee80211_channel_to_frequency(meta->channel, NL80211_BAND_2GHZ);
++	chan = ieee80211_get_channel(w->wiphy, freq);
++	if (!chan)
++		return;
++
++	if (meta->type == 4) {
++		bss = cfg80211_inform_bss_frame(w->wiphy, chan,
++						(struct ieee80211_mgmt *)frame,
++						frame_len,
++						(s32)meta->signal * 100,
++						GFP_KERNEL);
++		if (bss)
++			cfg80211_put_bss(w->wiphy, bss);
++	} else if (meta->type == 1) {
++		cfg80211_rx_mgmt(&w->wdev, freq, (s32)meta->signal * 100,
++				 frame, frame_len, 0);
++	}
++}
++
++static void ai35g_wifi_handle_connect_evt(struct ai35g_wifi *w,
++					  const u8 *data, u16 len)
++{
++	u8 status;
++	const u8 *bssid = NULL;
++	const u8 *req_ie = NULL, *rsp_ie = NULL;
++	u16 bcn_len = 0, req_len = 0, rsp_len = 0;
++	u16 off;
++	bool ok;
++
++	if (len < 1)
++		return;
++	status = data[0];
++	ok = (status == 0 || status == 2);
++
++	if (ok && len >= 7) {
++		bssid = data + 1;
++		if (len >= 11) {
++			w->last_rssi = (s8)data[8];
++			bcn_len = get_unaligned_le16(data + 9);
++			off = 11 + bcn_len;
++			if (off + 2 <= len) {
++				req_len = get_unaligned_le16(data + off);
++				off += 2;
++				if (off + req_len <= len) {
++					req_ie = data + off;
++					off += req_len;
++					if (off + 2 <= len) {
++						rsp_len = get_unaligned_le16(data + off);
++						off += 2;
++						if (off + rsp_len <= len)
++							rsp_ie = data + off;
++						else
++							rsp_len = 0;
++					}
++				} else {
++					req_len = 0;
++				}
++			}
++		}
++	}
++
++	mutex_lock(&w->state_lock);
++	w->connected = ok;
++	if (ok && bssid)
++		memcpy(w->bssid, bssid, ETH_ALEN);
++	else
++		eth_zero_addr(w->bssid);
++	mutex_unlock(&w->state_lock);
++
++	if (ok) {
++		netif_carrier_on(w->ndev);
++		cfg80211_connect_result(w->ndev, bssid,
++					req_ie, req_len,
++					rsp_ie, rsp_len,
++					WLAN_STATUS_SUCCESS, GFP_KERNEL);
++		dev_info(w->parent, "wifi connected to %pM (rssi=%d)\n",
++			 bssid, (int)w->last_rssi);
++	} else {
++		netif_carrier_off(w->ndev);
++		cfg80211_connect_result(w->ndev, bssid, NULL, 0, NULL, 0,
++					WLAN_STATUS_UNSPECIFIED_FAILURE, GFP_KERNEL);
++		dev_info(w->parent, "wifi connect failed (status=%u)\n", status);
++	}
++}
++
++static void ai35g_wifi_handle_event(struct ai35g_wifi *w, u8 evt_id,
++				    const u8 *payload, u16 payload_len)
++{
++	switch (evt_id) {
++	case WIFI_EVENT_CONNECT:
++		ai35g_wifi_handle_connect_evt(w, payload, payload_len);
++		break;
++	case WIFI_EVENT_DISCONNECT: {
++		u16 reason = (payload_len >= 2) ? get_unaligned_le16(payload) :
++						  WLAN_REASON_DEAUTH_LEAVING;
++		bool was_conn;
++
++		mutex_lock(&w->state_lock);
++		was_conn = w->connected;
++		w->connected = false;
++		eth_zero_addr(w->bssid);
++		mutex_unlock(&w->state_lock);
++
++		netif_carrier_off(w->ndev);
++		if (was_conn)
++			cfg80211_disconnected(w->ndev, reason, NULL, 0, false, GFP_KERNEL);
++		dev_info(w->parent, "wifi disconnected (reason=%u)\n", reason);
++		break;
++	}
++	case WIFI_EVENT_SCAN_DONE: {
++		bool aborted = (payload_len >= 1 && payload[0] != 1);
++
++		ai35g_wifi_finish_scan(w, aborted);
++		break;
++	}
++	case WIFI_EVENT_MGMT_FRAME: {
++		struct wcn_mgmt_meta meta;
++		u16 flen;
++
++		if (payload_len <= sizeof(meta))
++			break;
++		memcpy(&meta, payload, sizeof(meta));
++		flen = min_t(u16, le16_to_cpu(meta.len), payload_len - sizeof(meta));
++		ai35g_wifi_report_mgmt(w, &meta, payload + sizeof(meta), flen);
++		break;
++	}
++	default:
++		dev_dbg(w->parent, "wifi unhandled event 0x%02x len=%u\n", evt_id, payload_len);
++		break;
++	}
++}
++
++static void ai35g_wifi_cmd_rx_work(struct work_struct *work)
++{
++	struct ai35g_wifi *w = container_of(work, struct ai35g_wifi, cmd_rx_work);
++	struct ai35g_swcnblk_desc blk;
++	u8 *buf;
++
++	buf = kmalloc(2048, GFP_KERNEL);
++	if (!buf)
++		return;
++
++	while (ai35g_swcnblk_recv(AI35G_SMSG_CH_WIFI_CMD, &blk) == 0) {
++		u32 raw_len = blk.length;
++		struct wcn_cmd_hdr *hdr;
++		u8 type, cmd_id;
++		u16 plen, pay_len;
++
++		if (raw_len >= WCN_BLK_PREFIX + sizeof(*hdr) && raw_len <= 2048) {
++			u32 pkt_len = raw_len - WCN_BLK_PREFIX;
++
++			memcpy_fromio(buf, blk.virt + WCN_BLK_PREFIX, pkt_len);
++			ai35g_swcnblk_release(AI35G_SMSG_CH_WIFI_CMD, &blk);
++
++			hdr = (struct wcn_cmd_hdr *)buf;
++			type = hdr->common.type_mode & 0x7;
++			cmd_id = hdr->common.id_off;
++			plen = min_t(u16, le16_to_cpu(hdr->common.plen), pkt_len);
++			pay_len = (plen > sizeof(*hdr)) ? (plen - sizeof(*hdr)) : 0;
++
++			if (type == WCN_TYPE_CMD) {
++				if (w->waiting_rsp && cmd_id == w->pending_cmd_id) {
++					w->rsp_status = hdr->status;
++					w->rsp_len = min_t(u16, pay_len, sizeof(w->rsp_buf));
++					if (w->rsp_len)
++						memcpy(w->rsp_buf, buf + sizeof(*hdr), w->rsp_len);
++					complete(&w->cmd_done);
++				}
++			} else if (type == WCN_TYPE_EVENT) {
++				ai35g_wifi_handle_event(w, cmd_id, buf + sizeof(*hdr), pay_len);
++			}
++		} else {
++			ai35g_swcnblk_release(AI35G_SMSG_CH_WIFI_CMD, &blk);
++		}
++	}
++
++	kfree(buf);
++}
++
++static void ai35g_wifi_data_rx_work(struct work_struct *work)
++{
++	struct ai35g_wifi *w = container_of(work, struct ai35g_wifi, data_rx_work);
++	struct ai35g_swcnblk_desc blk;
++	u8 *buf;
++
++	buf = kmalloc(2048, GFP_KERNEL);
++	if (!buf)
++		return;
++
++	while (ai35g_swcnblk_recv(AI35G_SMSG_CH_WIFI_DATA0, &blk) == 0) {
++		u32 raw_len = blk.length;
++		struct wcn_data_hdr *dhdr;
++		u8 data_type, off;
++		u16 plen, hdr_total;
++
++		if (raw_len <= WCN_BLK_PREFIX + sizeof(*dhdr) || raw_len > 2048) {
++			ai35g_swcnblk_release(AI35G_SMSG_CH_WIFI_DATA0, &blk);
++			continue;
++		}
++		memcpy_fromio(buf, blk.virt + WCN_BLK_PREFIX, raw_len - WCN_BLK_PREFIX);
++		ai35g_swcnblk_release(AI35G_SMSG_CH_WIFI_DATA0, &blk);
++
++		dhdr = (struct wcn_data_hdr *)buf;
++		if ((dhdr->common.type_mode & 0x7) != WCN_TYPE_DATA)
++			continue;
++
++		data_type = dhdr->common.id_off & 0xe0;
++		off = dhdr->common.id_off & 0x1f;
++		plen = min_t(u16, le16_to_cpu(dhdr->common.plen), raw_len - WCN_BLK_PREFIX);
++		hdr_total = sizeof(*dhdr) + off;
++		if (plen <= hdr_total)
++			continue;
++
++		if (data_type == WIFI_DATA_NORMAL) {
++			u16 eth_len = plen - hdr_total;
++			struct sk_buff *skb;
++
++			if (!w->ndev || !(w->ndev->flags & IFF_UP))
++				continue;
++			skb = netdev_alloc_skb_ip_align(w->ndev, eth_len);
++			if (!skb) {
++				w->ndev->stats.rx_dropped++;
++				continue;
++			}
++			skb_put_data(skb, buf + hdr_total, eth_len);
++			skb->protocol = eth_type_trans(skb, w->ndev);
++			w->ndev->stats.rx_packets++;
++			w->ndev->stats.rx_bytes += eth_len;
++			netif_rx(skb);
++		} else if (data_type == WIFI_DATA_MGMT) {
++			/*
++			 * sprdwl_rx_data_process -> sprdwl_event_frame(flag=1):
++			 * meta sits at tail (buf + plen - 12); frame starts at
++			 * (buf + hdr_total - 12), clamped safely >= buf + 8.
++			 */
++			u16 frame_off = (hdr_total >= sizeof(struct wcn_mgmt_meta)) ?
++					(hdr_total - sizeof(struct wcn_mgmt_meta)) :
++					sizeof(*dhdr);
++			if (plen > frame_off + sizeof(struct wcn_mgmt_meta)) {
++				struct wcn_mgmt_meta meta;
++				u16 avail, flen;
++
++				memcpy(&meta, buf + plen - sizeof(meta), sizeof(meta));
++				avail = plen - sizeof(meta) - frame_off;
++				flen = min_t(u16, le16_to_cpu(meta.len), avail);
++				ai35g_wifi_report_mgmt(w, &meta, buf + frame_off, flen);
++			}
++		}
++	}
++
++	kfree(buf);
++}
++
++static void ai35g_wifi_cmd_cb(int event, void *priv)
++{
++	struct ai35g_wifi *w = priv;
++
++	if (event == AI35G_SWCNBLK_EVT_RECV)
++		schedule_work(&w->cmd_rx_work);
++}
++
++static void ai35g_wifi_data_cb(int event, void *priv)
++{
++	struct ai35g_wifi *w = priv;
++
++	if (event == AI35G_SWCNBLK_EVT_RECV)
++		schedule_work(&w->data_rx_work);
++}
++
++/* ---------------- net_device_ops ---------------- */
++
++static int ai35g_wifi_ndo_open(struct net_device *ndev)
++{
++	struct ai35g_wifi *w = *(struct ai35g_wifi **)netdev_priv(ndev);
++	u8 payload[8];
++	int ret;
++
++	payload[0] = WCN_MODE_STA;
++	payload[1] = 0;
++	memcpy(&payload[2], ndev->dev_addr, ETH_ALEN);
++
++	ret = ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_OPEN,
++				  payload, sizeof(payload), NULL, NULL);
++	if (ret) {
++		netdev_err(ndev, "WIFI_CMD_OPEN failed: %d\n", ret);
++		return ret;
++	}
++	w->opened = true;
++	netif_carrier_off(ndev);
++	netif_start_queue(ndev);
++	return 0;
++}
++
++static int ai35g_wifi_ndo_stop(struct net_device *ndev)
++{
++	struct ai35g_wifi *w = *(struct ai35g_wifi **)netdev_priv(ndev);
++	u8 mode = WCN_MODE_STA;
++
++	netif_stop_queue(ndev);
++	netif_carrier_off(ndev);
++	ai35g_wifi_finish_scan(w, true);
++
++	if (w->opened) {
++		ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_CLOSE,
++				    &mode, sizeof(mode), NULL, NULL);
++		w->opened = false;
++	}
++	mutex_lock(&w->state_lock);
++	w->connected = false;
++	eth_zero_addr(w->bssid);
++	mutex_unlock(&w->state_lock);
++	return 0;
++}
++
++static netdev_tx_t ai35g_wifi_ndo_xmit(struct sk_buff *skb, struct net_device *ndev)
++{
++	struct ai35g_wifi *w = *(struct ai35g_wifi **)netdev_priv(ndev);
++	struct ai35g_swcnblk_desc blk;
++	struct wcn_data_hdr dhdr;
++	u16 total_len = sizeof(dhdr) + WIFI_TX_DATA_OFFSET + skb->len;
++	u8 pad[WIFI_TX_DATA_OFFSET] = { 0 };
++
++	if (!w->connected || skb->len > 1580 ||
++	    WCN_BLK_PREFIX + total_len > 1664) {
++		ndev->stats.tx_dropped++;
++		dev_kfree_skb_any(skb);
++		return NETDEV_TX_OK;
++	}
++
++	if (ai35g_swcnblk_get(AI35G_SMSG_CH_WIFI_DATA0, &blk, 0)) {
++		ndev->stats.tx_dropped++;
++		dev_kfree_skb_any(skb);
++		return NETDEV_TX_OK;
++	}
++
++	dhdr.common.type_mode = (WCN_TYPE_DATA & 0x7) | ((WCN_MODE_STA & 0x7) << 5);
++	dhdr.common.id_off = WIFI_DATA_NORMAL | WIFI_TX_DATA_OFFSET;
++	dhdr.common.plen = cpu_to_le16(total_len);
++	dhdr.rsv = 0;
++
++	memset_io(blk.virt, 0, WCN_BLK_PREFIX);
++	memcpy_toio(blk.virt + WCN_BLK_PREFIX, &dhdr, sizeof(dhdr));
++	memcpy_toio(blk.virt + WCN_BLK_PREFIX + sizeof(dhdr), pad, sizeof(pad));
++	memcpy_toio(blk.virt + WCN_BLK_PREFIX + sizeof(dhdr) + WIFI_TX_DATA_OFFSET,
++		    skb->data, skb->len);
++	blk.length = WCN_BLK_PREFIX + total_len;
++
++	if (ai35g_swcnblk_send(AI35G_SMSG_CH_WIFI_DATA0, &blk) == 0) {
++		ndev->stats.tx_packets++;
++		ndev->stats.tx_bytes += skb->len;
++	} else {
++		ndev->stats.tx_errors++;
++	}
++
++	dev_kfree_skb_any(skb);
++	return NETDEV_TX_OK;
++}
++
++static const struct net_device_ops ai35g_wifi_netdev_ops = {
++	.ndo_open = ai35g_wifi_ndo_open,
++	.ndo_stop = ai35g_wifi_ndo_stop,
++	.ndo_start_xmit = ai35g_wifi_ndo_xmit,
++};
++
++/* ---------------- cfg80211_ops ---------------- */
++
++/*
++ * Marlin2 wcnmodem (host_config.c:2573) asserts if WLAN_EID_EXT_CAPABILITY
++ * (0x7f) exceeds 7 bytes, and stores each IE slot in a 256-byte (2 + 254)
++ * buffer. Sanitize modern wpa_supplicant IEs before sending WIFI_CMD_SET_IE.
++ */
++static int ai35g_wifi_set_ie(struct ai35g_wifi *w, u8 ie_type,
++			     const u8 *ie, u16 ie_len)
++{
++	u8 *buf;
++	u16 in_pos = 0, out_len = 0;
++	int ret;
++
++	buf = kmalloc(3 + 254, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++
++	while (ie && in_pos + 2 <= ie_len) {
++		u8 eid = ie[in_pos];
++		u8 elen = ie[in_pos + 1];
++		u8 copy_len = elen;
++
++		if (in_pos + 2 + elen > ie_len)
++			break;
++		if (eid == WLAN_EID_EXT_CAPABILITY && copy_len > 7)
++			copy_len = 7;
++		if (out_len + 2 + copy_len > 254)
++			break;
++		buf[3 + out_len] = eid;
++		buf[3 + out_len + 1] = copy_len;
++		if (copy_len)
++			memcpy(buf + 3 + out_len + 2, ie + in_pos + 2, copy_len);
++		out_len += 2 + copy_len;
++		in_pos += 2 + elen;
++	}
++
++	buf[0] = ie_type;
++	put_unaligned_le16(out_len, buf + 1);
++
++	ret = ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_SET_IE,
++				  buf, 3 + out_len, NULL, NULL);
++	kfree(buf);
++	return ret;
++}
++
++static int ai35g_wifi_scan(struct wiphy *wiphy,
++			   struct cfg80211_scan_request *request)
++{
++	struct ai35g_wifi *w = wiphy_priv(wiphy);
++	u32 ch_mask = 0;
++	u8 *payload;
++	u16 ssids_len = 0, pos = 0;
++	int i, ret;
++
++	if (!w->opened)
++		return -ENETDOWN;
++
++	mutex_lock(&w->state_lock);
++	if (w->scan_req) {
++		mutex_unlock(&w->state_lock);
++		return -EBUSY;
++	}
++	w->scan_req = request;
++	mutex_unlock(&w->state_lock);
++
++	if (request->ie && request->ie_len > 0)
++		ai35g_wifi_set_ie(w, WIFI_IE_PROBE_REQ, request->ie,
++				  min_t(size_t, request->ie_len, 512));
++
++	for (i = 0; i < request->n_channels; i++) {
++		u16 hw = request->channels[i]->hw_value;
++
++		if (hw >= 1 && hw <= 14)
++			ch_mask |= BIT(hw - 1);
++	}
++	if (!ch_mask)
++		ch_mask = 0x1fff; /* ch 1..13 */
++
++	for (i = 0; i < request->n_ssids; i++)
++		if (request->ssids[i].ssid_len > 0)
++			ssids_len += 1 + request->ssids[i].ssid_len;
++
++	payload = kzalloc(10 + ssids_len, GFP_KERNEL);
++	if (!payload) {
++		mutex_lock(&w->state_lock);
++		w->scan_req = NULL;
++		mutex_unlock(&w->state_lock);
++		return -ENOMEM;
++	}
++	put_unaligned_le32(ch_mask, payload + 0);
++	put_unaligned_le32(0, payload + 4);
++	put_unaligned_le16(ssids_len, payload + 8);
++	for (i = 0; i < request->n_ssids; i++) {
++		u8 slen = request->ssids[i].ssid_len;
++
++		if (slen > 0) {
++			payload[10 + pos++] = slen;
++			memcpy(payload + 10 + pos, request->ssids[i].ssid, slen);
++			pos += slen;
++		}
++	}
++
++	mod_delayed_work(system_dfl_wq, &w->scan_timeout_work,
++			 msecs_to_jiffies(10000));
++	ret = ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_SCAN,
++				  payload, 10 + ssids_len, NULL, NULL);
++	kfree(payload);
++
++	if (ret) {
++		cancel_delayed_work(&w->scan_timeout_work);
++		mutex_lock(&w->state_lock);
++		w->scan_req = NULL;
++		mutex_unlock(&w->state_lock);
++	}
++	return ret;
++}
++
++static int ai35g_wifi_connect(struct wiphy *wiphy, struct net_device *ndev,
++			      struct cfg80211_connect_params *sme)
++{
++	struct ai35g_wifi *w = wiphy_priv(wiphy);
++	struct wcn_cmd_connect conn;
++	u8 cipher;
++
++	if (!w->opened)
++		return -ENETDOWN;
++
++	if (sme->ie && sme->ie_len > 0)
++		ai35g_wifi_set_ie(w, WIFI_IE_ASSOC_REQ, sme->ie,
++				  min_t(size_t, sme->ie_len, 512));
++
++	memset(&conn, 0, sizeof(conn));
++	conn.wpa_versions = cpu_to_le32(sme->crypto.wpa_versions);
++	if (sme->bssid)
++		memcpy(conn.bssid, sme->bssid, ETH_ALEN);
++	if (sme->channel)
++		conn.channel = sme->channel->hw_value;
++	conn.auth_type = (sme->auth_type == NL80211_AUTHTYPE_SHARED_KEY) ? 1 : 0;
++
++	if (sme->crypto.n_ciphers_pairwise > 0) {
++		cipher = ai35g_map_cipher(sme->crypto.ciphers_pairwise[0]);
++		if (cipher)
++			conn.pairwise_cipher = cipher | 0x80;
++	}
++	if (sme->crypto.cipher_group) {
++		cipher = ai35g_map_cipher(sme->crypto.cipher_group);
++		if (cipher)
++			conn.group_cipher = cipher | 0x80;
++	}
++	if (sme->crypto.n_akm_suites > 0) {
++		u8 akm = ai35g_map_akm(sme->crypto.akm_suites[0]);
++
++		if (akm)
++			conn.key_mgmt = akm | 0x80;
++	}
++	conn.mfp_enable = sme->mfp;
++
++	if (sme->key && sme->key_len > 0) {
++		conn.psk_len = min_t(u8, sme->key_len, sizeof(conn.psk));
++		memcpy(conn.psk, sme->key, conn.psk_len);
++	}
++	if (sme->ssid && sme->ssid_len > 0) {
++		conn.ssid_len = min_t(u8, sme->ssid_len, sizeof(conn.ssid));
++		memcpy(conn.ssid, sme->ssid, conn.ssid_len);
++	}
++
++	return ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_CONNECT,
++				   &conn, sizeof(conn), NULL, NULL);
++}
++
++static int ai35g_wifi_disconnect(struct wiphy *wiphy, struct net_device *ndev,
++				 u16 reason_code)
++{
++	struct ai35g_wifi *w = wiphy_priv(wiphy);
++	__le16 reason = cpu_to_le16(reason_code);
++
++	return ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_DISCONNECT,
++				   &reason, sizeof(reason), NULL, NULL);
++}
++
++static int ai35g_wifi_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++			      int link_id, u8 key_index,
++			      enum nl80211_key_type type,
++			      const u8 *mac_addr, struct key_params *params)
++{
++	struct ai35g_wifi *w = wiphy_priv(wiphy);
++	u8 buf[19 + 64];
++	u8 key_len = min_t(int, params->key_len, 64);
++
++	memset(buf, 0, sizeof(buf));
++	buf[0] = WIFI_KEY_ADD;
++	buf[1] = key_index;
++	buf[2] = (type == NL80211_KEYTYPE_PAIRWISE) ? 1 : 0;
++	if (mac_addr)
++		memcpy(&buf[3], mac_addr, ETH_ALEN);
++	buf[9] = key_len;
++	if (params->seq && params->seq_len > 0)
++		memcpy(&buf[10], params->seq, min_t(int, params->seq_len, 8));
++	buf[18] = ai35g_map_cipher(params->cipher);
++	if (params->key && key_len > 0)
++		memcpy(&buf[19], params->key, key_len);
++
++	return ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_KEY,
++				   buf, 19 + key_len, NULL, NULL);
++}
++
++static int ai35g_wifi_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++			      int link_id, u8 key_index,
++			      enum nl80211_key_type type,
++			      const u8 *mac_addr)
++{
++	struct ai35g_wifi *w = wiphy_priv(wiphy);
++	u8 buf[9];
++
++	memset(buf, 0, sizeof(buf));
++	buf[0] = WIFI_KEY_DEL;
++	buf[1] = key_index;
++	buf[2] = (type == NL80211_KEYTYPE_PAIRWISE) ? 1 : 0;
++	if (mac_addr)
++		memcpy(&buf[3], mac_addr, ETH_ALEN);
++
++	return ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_KEY,
++				   buf, sizeof(buf), NULL, NULL);
++}
++
++static int ai35g_wifi_set_default_key(struct wiphy *wiphy,
++				      struct net_device *netdev, int link_id,
++				      u8 key_index, bool unicast, bool multicast)
++{
++	struct ai35g_wifi *w = wiphy_priv(wiphy);
++	u8 buf[2] = { WIFI_KEY_SET_DEF, key_index };
++
++	return ai35g_wifi_send_cmd(w, WCN_MODE_STA, WIFI_CMD_KEY,
++				   buf, sizeof(buf), NULL, NULL);
++}
++
++static int ai35g_wifi_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++				  const u8 *mac, struct station_info *sinfo)
++{
++	struct ai35g_wifi *w = wiphy_priv(wiphy);
++
++	if (!w->connected || !ether_addr_equal(mac, w->bssid))
++		return -ENOENT;
++	sinfo->filled = BIT_ULL(NL80211_STA_INFO_SIGNAL);
++	sinfo->signal = w->last_rssi;
++	return 0;
++}
++
++static const struct cfg80211_ops ai35g_cfg_ops = {
++	.scan = ai35g_wifi_scan,
++	.connect = ai35g_wifi_connect,
++	.disconnect = ai35g_wifi_disconnect,
++	.add_key = ai35g_wifi_add_key,
++	.del_key = ai35g_wifi_del_key,
++	.set_default_key = ai35g_wifi_set_default_key,
++	.get_station = ai35g_wifi_get_station,
++};
++
++void ai35g_wifi_set_cp_ready(struct device *parent, bool ready)
++{
++	mutex_lock(&g_wifi_reg_lock);
++	if (ready && !g_wifi) {
++		struct wiphy *wiphy;
++		struct ai35g_wifi *w;
++		struct net_device *ndev;
++		u8 info_rsp[32];
++		u16 info_len = sizeof(info_rsp);
++		int ret;
++
++		if (!ai35g_swcnblk_is_ready(AI35G_SMSG_CH_WIFI_CMD) ||
++		    !ai35g_swcnblk_is_ready(AI35G_SMSG_CH_WIFI_DATA0)) {
++			pr_warn("ai35g_wifi: swcnblk ch 7/8 not ready\n");
++			mutex_unlock(&g_wifi_reg_lock);
++			return;
++		}
++
++		wiphy = wiphy_new_nm(&ai35g_cfg_ops, sizeof(*w), NULL);
++		if (!wiphy) {
++			mutex_unlock(&g_wifi_reg_lock);
++			return;
++		}
++		w = wiphy_priv(wiphy);
++		w->parent = parent;
++		w->wiphy = wiphy;
++		mutex_init(&w->cmd_lock);
++		mutex_init(&w->state_lock);
++		init_completion(&w->cmd_done);
++		INIT_WORK(&w->cmd_rx_work, ai35g_wifi_cmd_rx_work);
++		INIT_WORK(&w->data_rx_work, ai35g_wifi_data_rx_work);
++		INIT_DELAYED_WORK(&w->scan_timeout_work, ai35g_wifi_scan_timeout_fn);
++		ai35g_derive_wifi_mac(w->mac);
++
++		set_wiphy_dev(wiphy, parent);
++		wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
++		wiphy->bands[NL80211_BAND_2GHZ] = &ai35g_band_2ghz;
++		wiphy->max_scan_ssids = 12;
++		wiphy->max_scan_ie_len = 512;
++		wiphy->signal_type = CFG80211_SIGNAL_TYPE_MBM;
++		wiphy->cipher_suites = ai35g_cipher_suites;
++		wiphy->n_cipher_suites = ARRAY_SIZE(ai35g_cipher_suites);
++
++		ai35g_swcnblk_set_cb(AI35G_SMSG_CH_WIFI_CMD, ai35g_wifi_cmd_cb, w);
++		ai35g_swcnblk_set_cb(AI35G_SMSG_CH_WIFI_DATA0, ai35g_wifi_data_cb, w);
++
++		ret = ai35g_wifi_send_cmd(w, WCN_MODE_NONE, WIFI_CMD_GET_INFO,
++					  NULL, 0, info_rsp, &info_len);
++		if (ret == 0 && info_len >= 16) {
++			dev_info(parent,
++				 "Marlin2 Wi-Fi FW info: model=0x%x ver=0x%x std=0x%x capa=0x%x (len=%u)\n",
++				 get_unaligned_le32(info_rsp + 0),
++				 get_unaligned_le32(info_rsp + 4),
++				 get_unaligned_le32(info_rsp + 8),
++				 get_unaligned_le32(info_rsp + 12),
++				 info_len);
++		} else {
++			dev_warn(parent, "Marlin2 WIFI_CMD_GET_INFO ret=%d len=%u\n", ret, info_len);
++		}
++
++		ret = wiphy_register(wiphy);
++		if (ret) {
++			dev_err(parent, "ai35g_wifi: wiphy_register failed: %d\n", ret);
++			ai35g_swcnblk_set_cb(AI35G_SMSG_CH_WIFI_CMD, NULL, NULL);
++			ai35g_swcnblk_set_cb(AI35G_SMSG_CH_WIFI_DATA0, NULL, NULL);
++			wiphy_free(wiphy);
++			mutex_unlock(&g_wifi_reg_lock);
++			return;
++		}
++
++		ndev = alloc_netdev(sizeof(struct ai35g_wifi *), "wlan%d",
++				    NET_NAME_ENUM, ether_setup);
++		if (!ndev) {
++			wiphy_unregister(wiphy);
++			wiphy_free(wiphy);
++			mutex_unlock(&g_wifi_reg_lock);
++			return;
++		}
++		*(struct ai35g_wifi **)netdev_priv(ndev) = w;
++		w->ndev = ndev;
++		w->wdev.wiphy = wiphy;
++		w->wdev.iftype = NL80211_IFTYPE_STATION;
++		w->wdev.netdev = ndev;
++		ndev->ieee80211_ptr = &w->wdev;
++		ndev->netdev_ops = &ai35g_wifi_netdev_ops;
++		eth_hw_addr_set(ndev, w->mac);
++		SET_NETDEV_DEV(ndev, wiphy_dev(wiphy));
++
++		ret = register_netdev(ndev);
++		if (ret) {
++			dev_err(parent, "ai35g_wifi: register_netdev failed: %d\n", ret);
++			free_netdev(ndev);
++			wiphy_unregister(wiphy);
++			wiphy_free(wiphy);
++			mutex_unlock(&g_wifi_reg_lock);
++			return;
++		}
++
++		g_wifi = w;
++		dev_info(parent, "ai35g_wifi: registered native Wi-Fi %s (MAC %pM)\n",
++			 ndev->name, w->mac);
++	} else if (!ready && g_wifi) {
++		struct ai35g_wifi *w = g_wifi;
++
++		g_wifi = NULL;
++		ai35g_swcnblk_set_cb(AI35G_SMSG_CH_WIFI_CMD, NULL, NULL);
++		ai35g_swcnblk_set_cb(AI35G_SMSG_CH_WIFI_DATA0, NULL, NULL);
++		ai35g_wifi_finish_scan(w, true);
++		cancel_work_sync(&w->cmd_rx_work);
++		cancel_work_sync(&w->data_rx_work);
++		cancel_delayed_work_sync(&w->scan_timeout_work);
++		unregister_netdev(w->ndev);
++		free_netdev(w->ndev);
++		wiphy_unregister(w->wiphy);
++		wiphy_free(w->wiphy);
++		pr_info("ai35g_wifi: unregistered Wi-Fi\n");
++	}
++	mutex_unlock(&g_wifi_reg_lock);
++}
+-- 
+2.43.0
+

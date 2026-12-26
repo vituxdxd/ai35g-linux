@@ -1,0 +1,148 @@
+From 5f7a0a2020c70eaa1c2e7a7f7626d81092c6a8b7 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:30:34 +0000
+Subject: [PATCH 22/23] ai35g: add VBC ADC0 digital mic boost (+18 dB) and
+ widen DMA pointer guard (v108)
+
+---
+ sound/drivers/ai35g-audio.c | 71 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 68 insertions(+), 3 deletions(-)
+
+diff --git a/sound/drivers/ai35g-audio.c b/sound/drivers/ai35g-audio.c
+index e44a77b3f..87f249b30 100644
+--- a/sound/drivers/ai35g-audio.c
++++ b/sound/drivers/ai35g-audio.c
+@@ -91,6 +91,11 @@
+ #define VBC_DAC_DGMIXER_STP_SHIFT	18
+ #define BIT_VBC_DAC0_DGMIXER_EN		BIT(16)
+ 
++#define VBC_ADC01_DG_CTRL		0x0084
++#define BIT_VBC_ADC0_DG_EN		BIT(7)
++#define VBC_ADC0_DG_GAIN_MASK		0x7FU
++#define VBC_ADC0_DG_0DB			0x18U
++
+ #define VBC_DAC0_FIFO_STS		0x00BC
+ #define BIT_VBC_DAC0_FIFO_EMPTY		BIT(18)
+ #define VBC_CHN_EN			0x00C8
+@@ -312,8 +317,9 @@ struct ai35g_audio {
+ 	int spk_switch;		/* 0..1, default 1 */
+ 	int spk_amp_gain;	/* 0..2 (PA_D_G, default 2) */
+ 	int dac_gain;		/* 0..3 (DA_IG, default 2) */
+-	int cap_vol;		/* 0..7 (ADPGAL_G, default 5 = +15 dB) */
++	int cap_vol;		/* 0..7 (ADPGAL_G, default 6 = +18 dB) */
+ 	int cap_switch;		/* 0..1, default 1 */
++	int mic_boost;		/* 0..24 (VBC ADC0_DG, 0.75 dB/step, default 22 = +16.5 dB) */
+ };
+ 
+ static inline void vbc_update(struct ai35g_audio *a, u32 off, u32 mask, u32 val)
+@@ -953,8 +959,13 @@ static int ai35g_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
+ 			vbc_update(a, VBC_ENABLE_CTRL,
+ 				   BIT_VBC_DAC0_FIFO_EN, BIT_VBC_DAC0_FIFO_EN);
+ 		} else {
++			u32 dg_reg = VBC_ADC0_DG_0DB - clamp(a->mic_boost, 0, 24);
++
+ 			vbc_update(a, VBC_CHN_EN,
+ 				   BIT_VBC_ADC0_DP_EN, BIT_VBC_ADC0_DP_EN);
++			vbc_update(a, VBC_ADC01_DG_CTRL,
++				   BIT_VBC_ADC0_DG_EN | VBC_ADC0_DG_GAIN_MASK,
++				   BIT_VBC_ADC0_DG_EN | dg_reg);
+ 			vbc_update(a, VBC_ENABLE_CTRL,
+ 				   BIT_VBC_ADC0_DMA_EN, BIT_VBC_ADC0_DMA_EN);
+ 
+@@ -1031,7 +1042,7 @@ static snd_pcm_uframes_t ai35g_pcm_pointer(struct snd_pcm_substream *substream)
+ 		else if (delta > (ssize_t)(buf_bytes / 2))
+ 			delta -= buf_bytes;
+ 
+-		if (delta < 0 && -delta <= (ssize_t)(pbytes / 2))
++		if (delta < 0 && -delta <= (ssize_t)pbytes)
+ 			pos = irq_pos;
+ 	}
+ 
+@@ -1053,6 +1064,7 @@ static const DECLARE_TLV_DB_SCALE(ai35g_master_tlv, -4800, 75, 1);
+ static const DECLARE_TLV_DB_SCALE(ai35g_spk_tlv, 0, 150, 0);
+ static const DECLARE_TLV_DB_SCALE(ai35g_dac_tlv, -1500, 75, 0);
+ static const DECLARE_TLV_DB_SCALE(ai35g_cap_tlv, 0, 300, 0);
++static const DECLARE_TLV_DB_SCALE(ai35g_boost_tlv, 0, 75, 0);
+ 
+ static int ai35g_master_vol_info(struct snd_kcontrol *kctl,
+ 				 struct snd_ctl_elem_info *uinfo)
+@@ -1282,6 +1294,48 @@ static int ai35g_cap_sw_put(struct snd_kcontrol *kctl,
+ 	return changed;
+ }
+ 
++static int ai35g_mic_boost_info(struct snd_kcontrol *kctl,
++				struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 24;
++	return 0;
++}
++
++static int ai35g_mic_boost_get(struct snd_kcontrol *kctl,
++			       struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++
++	ucontrol->value.integer.value[0] = a->mic_boost;
++	return 0;
++}
++
++static int ai35g_mic_boost_put(struct snd_kcontrol *kctl,
++			       struct snd_ctl_elem_value *ucontrol)
++{
++	struct ai35g_audio *a = snd_kcontrol_chip(kctl);
++	int val = clamp_t(int, ucontrol->value.integer.value[0], 0, 24);
++	unsigned long flags;
++	int changed = 0;
++
++	mutex_lock(&a->lock);
++	if (a->mic_boost != val) {
++		a->mic_boost = val;
++		changed = 1;
++		spin_lock_irqsave(&a->io_lock, flags);
++		if (a->cap.running)
++			vbc_update(a, VBC_ADC01_DG_CTRL,
++				   BIT_VBC_ADC0_DG_EN | VBC_ADC0_DG_GAIN_MASK,
++				   BIT_VBC_ADC0_DG_EN | (VBC_ADC0_DG_0DB - val));
++		spin_unlock_irqrestore(&a->io_lock, flags);
++	}
++	mutex_unlock(&a->lock);
++	return changed;
++}
++
+ static const struct snd_kcontrol_new ai35g_controls[] = {
+ 	{
+ 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+@@ -1337,6 +1391,16 @@ static const struct snd_kcontrol_new ai35g_controls[] = {
+ 		.get = ai35g_cap_sw_get,
+ 		.put = ai35g_cap_sw_put,
+ 	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Mic Boost Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.info = ai35g_mic_boost_info,
++		.get = ai35g_mic_boost_get,
++		.put = ai35g_mic_boost_put,
++		.tlv = { .p = ai35g_boost_tlv },
++	},
+ };
+ 
+ /* Sysfs status dump for power & hardware diagnostics */
+@@ -1395,8 +1459,9 @@ static int ai35g_audio_probe(struct platform_device *pdev)
+ 	a->spk_switch = 1;
+ 	a->spk_amp_gain = 2;
+ 	a->dac_gain = 2;
+-	a->cap_vol = 5;
++	a->cap_vol = 6;
+ 	a->cap_switch = 1;
++	a->mic_boost = 22;
+ 
+ 	a->pmic = dev_get_regmap(dev->parent, NULL);
+ 	if (!a->pmic)
+-- 
+2.43.0
+

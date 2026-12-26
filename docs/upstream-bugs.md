@@ -1,84 +1,44 @@
-# Bugs/limitações upstream encontrados no Linux 7.4.0 (ai35g)
+# Bugs e ajustes encontrados no Linux 7.4.0
 
-Todos os itens abaixo foram encontrados durante o bring-up do
-Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, sharkle) em Linux 7.4.0
-mainline. Os patches correspondentes estão em `patches/` e são derivados do
-Linux (GPL-2.0). O objetivo é documentar o suficiente para relatos/envio
-upstream; ainda não foram submetidos ao mailing list.
+Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (23 commits sobre a base `c912c0c963de`, licença GPL-2.0).
 
-## Corrigidos no bring-up (`patches/0001-ai35g-mainline-Linux-7.4.0-bring-up...patch`)
+## Bugs do Linux 7.4.0 corrigidos no bring-up
 
-1. **`drivers/mfd/sprd-sc27xx-spi.c` — leitura SPI de u32 com 1 byte**
-   `spi_read(..., 1)` lia apenas 1 byte em vez de `sizeof(u32)`, quebrando
-   leituras de registradores 32-bit do PMIC SC2721/SC2731 via ADI.
-   Correção: passar `sizeof(u32)` ao ler registradores.
+Esses oito itens estão em `patches/0001-ai35g-mainline-Linux-7.4.0-bring-up-for-Microwear-UL.patch`:
 
-2. **`drivers/pinctrl/sprd/pinctrl-sprd.c/.h` — offsets de pino Sharkle**
-   O SoC sharkle (sc9832e) usa `misc_pin_offset = 0x0420`; sem isso a
-   configuração de pinos MISC (ou pinos de painel/DSI) acessava o bloco
-   errado. Adicionada variante por SoC para o offset.
+1. `drivers/mfd/sprd-sc27xx-spi.c`: `spi_read(..., 1)` lia apenas 1 byte em vez de `sizeof(u32)`, quebrando leituras de 32 bits do PMIC SC2721/SC2731 via ADI.
+2. `drivers/pinctrl/sprd/pinctrl-sprd.c/.h`: o SoC *sharkle* exige `misc_pin_offset = 0x0420`. Sem isso, a configuração dos pinos MISC acessava o bloco errado.
+3. `drivers/gpio/gpio-sprd.c`: `module_platform_driver_probe()` impedia o deferred probe do `40280000.gpio` enquanto `CLK_GPIO_EB` não estava pronto. Trocado por `module_platform_driver()`.
+4. `drivers/gpu/drm/sprd/sprd_drm.c`: o compare padrão de componentes não casava `dpu_port` com `dpu@20800000`. Adicionado `sprd_component_compare_of()`.
+5. `drivers/gpu/drm/sprd/sprd_dpu.c`: callbacks `.destroy` definidos junto com `drmm_universal_plane_alloc()` e `drmm_crtc_alloc_with_planes()` davam `-EINVAL` no 7.4.
+6. `drivers/gpu/drm/sprd/sprd_drm.c`: faltava `.fbdev_probe = drm_fbdev_dma_driver_fbdev_probe` e a guarda `if (!drm || !drm->registered)` em `sprd_drm_shutdown()`.
+7. `drivers/gpu/drm/sprd/sprd_dpu.{h,c}`: o `dpu-lite-r1p0` usa IDs de formato e bitfields diferentes da `r2p0` (`ARGB8888 = 0x02 << 4`, `RGB565 = 0x03 << 4`, `bit_update = BIT(5)`, `bit_if_edpi = BIT(2)`, `bit_rb_switch = BIT(15)`) e precisa de `ctx->regs->dpu_ctrl` em `run`/`stop`.
+8. `drivers/gpu/drm/sprd/sprd_dsi.c`: `CMD_MODE_CFG` (`0x68`) não era configurado para `MIPI_DSI_MSG_USE_LPM`, e `RF_PHY_CLK_EN` era gravado em `PHY_CLK_LANE_LP_CTRL` (`0x74`) em vez de `PHY_INTERFACE_CTRL` (`0x78`).
 
-3. **`drivers/gpio/gpio-sprd.c` — deferred probe do controller GPIO**
-   O driver usava `module_platform_driver_probe()`, incompatível com o
-   deferred probe do `40280000.gpio` enquanto o clock `CLK_GPIO_EB` não
-   aparecia (fw_devlink). Trocado por `module_platform_driver()`, como os
-   demais drivers de plataforma.
+## GPU Mali-T820 (Panfrost e Mesa)
 
-4. **`drivers/gpu/drm/sprd/sprd_drm.c` — probe de componentes**
-   `drm_of_component_probe()` passava o nó `dpu_port` ao
-   `component_compare_of`, que não casava com `dpu@20800000` e impedia o
-   bind do DRM. Adicionado `sprd_component_compare_of()`.
+No SC9832E, o Mali-T820 precisou de `HW_ISSUE_10649` em `hw_issues_t820` para ligar `JS_CONFIG_START_MMU` (patch `0003`). O AFBC em jobs multi-tile falha com `DATA_INVALID_FAULT`; em userspace o workaround é `PAN_MESA_DEBUG=noafbc`.
 
-5. **`drivers/gpu/drm/sprd/sprd_dpu.c` — callbacks `.destroy` inválidos**
-   `sprd_plane_funcs.destroy` e `sprd_crtc_funcs.destroy` estavam definidos
-   apesar de `drmm_universal_plane_alloc()`/`drmm_crtc_alloc_with_planes()`
-   já gerenciarem a liberação. No 7.4 isso falha em
-   `WARN_ON(!funcs || funcs->destroy)` retornando `-EINVAL`. Callbacks
-   removidos.
+Ao rodar o Servo 0.9.0 em cima do Panfrost no T820, um shader do WebRender também falha com `ERROR: Failed to choose spill node` mesmo com `PAN_MESA_DEBUG=noafbc`, `nofp16`, `gl3` e `nocrc`. A página continua renderizando rápido (cerca de 0,5 a 1,1 s por frame), mas o `ai35g-browser` oferece um botão para alternar para renderização por software (`llvmpipe`), que fica visualmente exata em cerca de 4 a 5 s por frame.
 
-6. **`drivers/gpu/drm/sprd/sprd_drm.c` — fbdev e shutdown**
-   Faltava `.fbdev_probe = drm_fbdev_dma_driver_fbdev_probe` e a guarda
-   `if (!drm || !drm->registered)` em `sprd_drm_shutdown()`, o que causava
-   Oops no shutdown após falha parcial de bind.
+## USB MUSB (`sprd_musbhsdma`)
 
-7. **`drivers/gpu/drm/sprd/sprd_dpu.{h,c}` — `dpu-lite-r1p0`**
-   A variante tem IDs de formato e bitfields diferentes da `r2p0`:
-   `ARGB8888 = 0x02 << 4`, `RGB565 = 0x03 << 4` (não 3/4),
-   `bit_update = BIT(5)`, `bit_if_edpi = BIT(2)`,
-   `bit_rb_switch = BIT(15)`, e deve usar `ctx->regs->dpu_ctrl` em
-   `sprd_dpu_run/stop`. Corrigido na estrutura de variante do DPU.
+Durante o uso do ADB sobre FunctionFS, um canal DMA do MUSB podia escrever um cabeçalho em memória já liberada, gerando Oops no `adbd` dentro de `memcg_charge_kernel_stack`. O patch `0010` para o canal DMA de forma síncrona antes de completar e liberar o request. O patch `0017` também adiciona callbacks de PM ao `musb_sprd`, e o `0018` ajusta o wakeup.
 
-8. **`drivers/gpu/drm/sprd/sprd_dsi.c` — CMD mode e PHY clock**
-   `CMD_MODE_CFG` (`0x68`) nunca era carregado para habilitar
-   `CMD_MODE_LP_CMD_MASK = GENMASK(14,8)|GENMASK(19,16)|BIT(24)` quando a
-   mensagem pede `MIPI_DSI_MSG_USE_LPM`. Além disso, havia um typo em que
-   `RF_PHY_CLK_EN` era escrito em `PHY_CLK_LANE_LP_CTRL` (`0x74`) em vez
-   de `PHY_INTERFACE_CTRL` (`0x78`). Corrigidos os dois.
+## Drivers adicionados para o aparelho
 
-## Panfrost/Mali-T820 (T820) neste SoC
+Fora as correções acima, a série em `patches/` traz o que faltava para o aparelho funcionar sem `libhybris` nem módulos vendor:
 
-- **`HW_ISSUE_10649` / `JS_CONFIG_START_MMU`:** o T820 deste SoC precisa
-  do workaround/habilitação no `hw_issues_t820` para o bit
-  `JS_CONFIG_START_MMU` (patch `0003-drm-panfrost-enable-JS_CONFIG_START_MMU-on-Mali-T820...`).
-- **AFBC do T820:** jobs multi-tile com AFBC falham com
-  `DATA_INVALID_FAULT` neste controlador; o workaround de userspace é
-  `PAN_MESA_DEBUG=noafbc` (Mesa). O compositor e apps renderizam sem AFBC.
+- Painel Chipone CO5300 em modo comando, com idle-mode AOD (`DCS 0x39/0x38`) e gating dinâmico de TE (`0002`, `0011`, `0018`).
+- Touch Hynitron CST3xx/CST9217 com filtro para frames I2C malformados, botão Power por PMIC EIC e coroa rotativa (`0004`, `0005`, `0008`).
+- Bateria SC2721 FGU com OCV compensado por queda IR (`VOLTAGE_OCV`) e status de carregador (`0007`, `0009`, `0012`).
+- DVFS em `cpufreq` (`sprd-sc9832e`) com desligamento dinâmico do MPLL em 768 MHz (`0013`) e sensor térmico `sprd_r2p0_thermal` (`0015`).
+- Acelerômetro SC7A22 com contador de passos por hardware e magnetômetro AF6837 via IIO (`0014`).
+- Gating de 8 clocks periféricos ociosos e `pd_gpu` (`0017`, `0018`).
+- Subsistema WCN Marlin2 nativo com bootstrap, SIPC, Bluetooth HCI (`hci0`) e Wi-Fi (`wlan0`), incluindo correção de `dscr_rsvd` (32 bytes), ordem de IEs de conexão e layout de `add_key` (`0019`, `0020`).
+- Áudio ALSA nativo SC9832E VBC + SC2721 para alto-falante e microfone, com ganho digital de +18 dB no ADC0 (`0021`, `0022`).
+- Driver GNSS integrado SharkLE GE2 (`/dev/sttygnss0`) usando `sprd-mailbox` canal 6 e `sipc-gnss` (`0023`). A calibração inicial de RF do GNSS roda antes de subir o `btwf` (mesma ordem do kernel stock 4.14) e o bloco é desligado logo em seguida, evitando queda do Wi-Fi (`reason=3`) por coexistência.
 
-## Correções específicas do port (não upstream)
+## Para envio upstream
 
-- Painel Chipone CO5300: ordem de init-data em HS, sleep-in, reset e
-  start do DPU/DSI (`0002-drm-sprd-fix-CO5300-panel-init...patch`).
-- Touch Hynitron CST3xx/CST9217: driver `ai35g_hyn_ts`, incluindo descarte
-  de frames I2C malformados sem liberar slots; botão Power via PMIC EIC;
-  coroa rotativa (`rotary-encoder` em uinput); MUSB SPRD sem prints de
-  debug; FGU SC2721 mínimo (OCV) e leitura de status do charger.
-
-## Observações para relato upstream
-
-- Os patches 1–8 são correções pequenas e independentes; podem ser
-  separados em séries por subsistema (`mfd`, `pinctrl`, `gpio`, `drm/sprd`).
-- O commit de bring-up (`0001`) também adiciona DTS/driver de painel e
-  configuração boards; para upstream, o ideal é separar suporte de SoC,
-  board e painel.
-- Qualquer envio deve remover dados específicos de aparelho (seriais/MAC)
-  e seguir a licença GPL-2.0 do kernel.
+Os itens 1 a 8 são pequenos e podem virar séries separadas por subsistema (`mfd`, `pinctrl`, `gpio`, `drm/sprd`). O patch `0001` mistura correções e bring-up de placa/DTS/painel, então para enviar ao kernel oficial vale fatiar em commits menores.

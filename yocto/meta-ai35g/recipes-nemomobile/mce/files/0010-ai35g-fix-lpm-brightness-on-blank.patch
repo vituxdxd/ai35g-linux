@@ -1,0 +1,26 @@
+Upstream-Status: Pending
+
+--- a/modules/display.c
++++ b/modules/display.c
+@@ -7814,9 +7814,11 @@
+     switch( display_state_curr ) {
+     case MCE_DISPLAY_OFF:
+     case MCE_DISPLAY_LPM_OFF:
+-        /* Blanking or already blanked -> set zero brightness */
++        /* Blanking or already blanked -> set zero (or LPM) brightness */
+         if (!mdy_use_low_power_mode || !mdy_low_power_mode_supported)
+             mdy_brightness_force_level(0);
++        else
++            mdy_brightness_force_level(mdy_brightness_level_display_lpm);
+         break;
+ 
+     case MCE_DISPLAY_LPM_ON:
+@@ -7942,6 +7944,8 @@
+         mdy_brightness_level_display_resume = 0;
+         if (!mdy_use_low_power_mode || !mdy_low_power_mode_supported)
+             mdy_brightness_set_fade_target_blank();
++        else
++            mdy_brightness_set_fade_target_default(mdy_brightness_level_display_lpm);
+         break;
+ 
+     case MCE_DISPLAY_UNDEF:

@@ -1,10 +1,14 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 const PM_SYS_PART: &str = "/dev/block/platform/soc/soc:ap-ahb/20600000.sdio/by-name/pm_sys";
 const PM_SYS_ALT: &str = "/dev/mmcblk0p31";
@@ -14,13 +18,19 @@ const PMIC_LOAD: &str = "/proc/pmic/pm_sys";
 const PMIC_START: &str = "/proc/pmic/start";
 const PMIC_STATUS: &str = "/proc/pmic/status";
 const CPTL_STOP: &str = "/proc/cptl/stop";
-const BACKLIGHT_BRIGHTNESS: &str = "/sys/class/backlight/sprd_backlight/brightness";
+const BACKLIGHT_BRIGHTNESS: &str = "/sys/class/backlight/co5300-oled/brightness";
 const VIBRATOR_ENABLE: &str = "/sys/class/timed_output/vibrator/enable";
 const CPUFREQ_MAX: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq";
 const CPUFREQ_MIN: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq";
 const CPUFREQ_GOV: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor";
+const CERES_DCONF_DB: &str = "/home/ceres/.config/dconf/user";
 
-// Linux 64-bit uinput / FF ABI (verified against Linux 4.4 aarch64 headers)
+// Display states reported by MCE display_status_ind
+const DISP_UNKNOWN: u8 = 0;
+const DISP_ON: u8 = 1;
+const DISP_DIM: u8 = 2;
+const DISP_OFF: u8 = 3;
+
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
 struct InputEvent {
@@ -60,6 +70,39 @@ struct UinputFfErase {
     effect_id: u32,
 }
 
+#[repr(C)]
+struct Tm {
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_year: i32,
+    tm_wday: i32,
+    tm_yday: i32,
+    tm_isdst: i32,
+    tm_gmtoff: i64,
+    tm_zone: *const i8,
+}
+
+impl Default for Tm {
+    fn default() -> Self {
+        Self {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+            tm_gmtoff: 0,
+            tm_zone: std::ptr::null(),
+        }
+    }
+}
+
 const EV_FF: u16 = 0x15;
 const EV_UINPUT: u16 = 0x0101;
 const UI_FF_UPLOAD: u16 = 1;
@@ -83,6 +126,9 @@ const UI_END_FF_ERASE: u64 = 0x400c55cb;
 
 extern "C" {
     fn ioctl(fd: i32, request: u64, ...) -> i32;
+    fn time(tloc: *mut i64) -> i64;
+    fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    fn tzset();
 }
 
 fn write_sysfs(path: &str, val: &str) {
@@ -95,9 +141,206 @@ fn read_trim(path: &str) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
+fn local_minutes_since_midnight() -> u32 {
+    unsafe {
+        tzset();
+        let now = time(std::ptr::null_mut());
+        let mut tm = Tm::default();
+        if !localtime_r(&now, &mut tm).is_null() {
+            let h = tm.tm_hour.clamp(0, 23) as u32;
+            let m = tm.tm_min.clamp(0, 59) as u32;
+            return h * 60 + m;
+        }
+    }
+    0
+}
+
+fn parse_hhmm(raw: &str, default_min: u32) -> u32 {
+    let s = raw.trim().trim_matches('\'').trim_matches('"');
+    if s.is_empty() {
+        return default_min;
+    }
+    if let Some((h_str, m_str)) = s.split_once(':') {
+        if let (Ok(h), Ok(m)) = (h_str.trim().parse::<u32>(), m_str.trim().parse::<u32>()) {
+            return (h % 24) * 60 + (m % 60);
+        }
+    }
+    if let Ok(h) = s.parse::<u32>() {
+        return (h % 24) * 60;
+    }
+    default_min
+}
+
+fn is_in_schedule_window(now_min: u32, start_min: u32, end_min: u32) -> bool {
+    if start_min == end_min {
+        return true;
+    }
+    if start_min < end_min {
+        now_min >= start_min && now_min < end_min
+    } else {
+        // Overnight wrap, e.g. 20:00 -> 05:00
+        now_min >= start_min || now_min < end_min
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AodConfig {
+    aod_enabled: bool,
+    sched_enabled: bool,
+    start_min: u32,
+    end_min: u32,
+}
+
+impl Default for AodConfig {
+    fn default() -> Self {
+        Self {
+            aod_enabled: true,
+            sched_enabled: false,
+            start_min: 20 * 60,
+            end_min: 5 * 60,
+        }
+    }
+}
+
+fn read_aod_config_from_dconf() -> AodConfig {
+    let mut cfg = AodConfig::default();
+    let out = Command::new("/bin/su")
+        .args([
+            "-s",
+            "/bin/sh",
+            "ceres",
+            "-c",
+            "dconf dump /org/asteroidos/settings/",
+        ])
+        .output();
+    let Ok(out) = out else {
+        return cfg;
+    };
+    if !out.status.success() {
+        return cfg;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "always-on-display" => cfg.aod_enabled = v.trim() == "true",
+                "aod-schedule-enabled" => cfg.sched_enabled = v.trim() == "true",
+                "aod-schedule-start" => cfg.start_min = parse_hhmm(v, 20 * 60),
+                "aod-schedule-end" => cfg.end_min = parse_hhmm(v, 5 * 60),
+                _ => {}
+            }
+        }
+    }
+    cfg
+}
+
+fn apply_mce_lpm(enable: bool) {
+    let arg = if enable {
+        "--set-low-power-mode=enabled"
+    } else {
+        "--set-low-power-mode=disabled"
+    };
+    let status = Command::new("/usr/sbin/mcetool").arg(arg).status();
+    if status.is_err() {
+        let _ = Command::new("/usr/bin/mcetool").arg(arg).status();
+    }
+    eprintln!(
+        "[ai35g-powerd] AOD schedule enforced: low-power-mode={}",
+        if enable { "enabled" } else { "disabled" }
+    );
+}
+
+fn spawn_aod_schedule_watcher() {
+    thread::spawn(|| {
+        // Wait briefly at boot for MCE and dconf to settle
+        thread::sleep(Duration::from_secs(3));
+
+        let mut last_mtime: Option<SystemTime> = None;
+        let mut cfg = read_aod_config_from_dconf();
+        let mut last_applied_lpm: Option<bool> = None;
+        let mut last_eval = Instant::now() - Duration::from_secs(60);
+
+        loop {
+            let cur_mtime = fs::metadata(CERES_DCONF_DB)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            let mut changed = false;
+            if cur_mtime != last_mtime {
+                last_mtime = cur_mtime;
+                let new_cfg = read_aod_config_from_dconf();
+                if new_cfg != cfg {
+                    eprintln!(
+                        "[ai35g-powerd] AOD config updated: aod={} sched={} {:02}:{:02}->{:02}:{:02}",
+                        new_cfg.aod_enabled,
+                        new_cfg.sched_enabled,
+                        new_cfg.start_min / 60,
+                        new_cfg.start_min % 60,
+                        new_cfg.end_min / 60,
+                        new_cfg.end_min % 60
+                    );
+                    cfg = new_cfg;
+                    changed = true;
+                }
+            }
+
+            if changed || last_eval.elapsed() >= Duration::from_secs(15) {
+                last_eval = Instant::now();
+                let now_min = local_minutes_since_midnight();
+                let want_lpm = cfg.aod_enabled
+                    && (!cfg.sched_enabled
+                        || is_in_schedule_window(now_min, cfg.start_min, cfg.end_min));
+                if last_applied_lpm != Some(want_lpm) {
+                    apply_mce_lpm(want_lpm);
+                    last_applied_lpm = Some(want_lpm);
+                }
+            }
+
+            // Lightweight metadata stat every 500ms (zero fork unless dconf file changed)
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+fn spawn_mce_display_monitor(disp_state: Arc<AtomicU8>) {
+    thread::spawn(move || loop {
+        let child = Command::new("/usr/bin/dbus-monitor")
+            .args([
+                "--system",
+                "type='signal',interface='com.nokia.mce.signal',member='display_status_ind'",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else {
+            thread::sleep(Duration::from_secs(5));
+            continue;
+        };
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if line.contains("string \"on\"") {
+                    disp_state.store(DISP_ON, Ordering::SeqCst);
+                    // Lift CPUfreq cap immediately on wake for zero-lag unblank!
+                    write_sysfs(CPUFREQ_MAX, "1300000");
+                } else if line.contains("string \"dimmed\"") {
+                    disp_state.store(DISP_DIM, Ordering::SeqCst);
+                } else if line.contains("string \"off\"") {
+                    disp_state.store(DISP_OFF, Ordering::SeqCst);
+                }
+            }
+        }
+        let _ = child.wait();
+        thread::sleep(Duration::from_secs(2));
+    });
+}
+
 fn spawn_vibrator_bridge() {
     if !Path::new(VIBRATOR_ENABLE).exists() {
-        eprintln!("[ai35g-powerd] {} not found; skipping ffmemless vibrator bridge", VIBRATOR_ENABLE);
+        eprintln!(
+            "[ai35g-powerd] {} not found; skipping ffmemless vibrator bridge",
+            VIBRATOR_ENABLE
+        );
         return;
     }
     thread::spawn(|| {
@@ -110,13 +353,21 @@ fn spawn_vibrator_bridge() {
         let fd = f.as_raw_fd();
         unsafe {
             let _ = ioctl(fd, UI_SET_EVBIT, EV_FF as u64);
-            for bit in [FF_RUMBLE, FF_PERIODIC, FF_CONSTANT, FF_SQUARE, FF_TRIANGLE, FF_SINE, FF_GAIN] {
+            for bit in [
+                FF_RUMBLE,
+                FF_PERIODIC,
+                FF_CONSTANT,
+                FF_SQUARE,
+                FF_TRIANGLE,
+                FF_SINE,
+                FF_GAIN,
+            ] {
                 let _ = ioctl(fd, UI_SET_FFBIT, bit);
             }
         }
         let mut udev = UinputUserDev {
             name: [0u8; 80],
-            bustype: 0x06, // BUS_VIRTUAL
+            bustype: 0x06,
             vendor: 0x1782,
             product: 0x2721,
             version: 1,
@@ -201,12 +452,9 @@ fn boot_pm_sys() {
     } else if Path::new(PM_SYS_ALT).exists() {
         PM_SYS_ALT
     } else {
-        eprintln!("[ai35g-powerd] pm_sys partition not found");
         return;
     };
-
     if !Path::new(PMIC_LOAD).exists() {
-        eprintln!("[ai35g-powerd] /proc/pmic/pm_sys not present");
         return;
     }
 
@@ -214,10 +462,7 @@ fn boot_pm_sys() {
     let mut raw = vec![0u8; PM_SYS_MAX_LEN];
     let n = match File::open(src_path).and_then(|mut f| f.read(&mut raw)) {
         Ok(n) if n > 0 => n,
-        _ => {
-            eprintln!("[ai35g-powerd] failed to read pm_sys firmware");
-            return;
-        }
+        _ => return,
     };
     raw.truncate(n);
     let trimmed = raw
@@ -228,9 +473,7 @@ fn boot_pm_sys() {
     raw.truncate(trimmed);
 
     if let Ok(mut dst) = OpenOptions::new().write(true).open(PMIC_LOAD) {
-        if let Err(e) = dst.write_all(&raw) {
-            eprintln!("[ai35g-powerd] write pm_sys ({} bytes) failed: {}", raw.len(), e);
-        } else {
+        if dst.write_all(&raw).is_ok() {
             write_sysfs(PMIC_START, "1");
             eprintln!(
                 "[ai35g-powerd] pm_sys loaded ({} bytes <= 0xe400), status={:?}",
@@ -249,7 +492,6 @@ fn ensure_lte_modem_off() {
 }
 
 fn init_alsa_mixer() {
-    // Exact UNISOC VBC + SC2721 speaker & mic routes verified from stock /vendor/etc/tiny_hw.xml
     if !Path::new("/usr/bin/amixer").exists() {
         return;
     }
@@ -281,19 +523,18 @@ fn init_alsa_mixer() {
 
 fn tune_power_profile(screen_on: bool) {
     let allow_hotplug = Path::new("/etc/ai35g/enable-hotplug").exists();
+    write_sysfs(CPUFREQ_GOV, "schedutil");
+    write_sysfs(CPUFREQ_MIN, "768000");
     if screen_on {
-        write_sysfs(CPUFREQ_GOV, "interactive");
-        write_sysfs(CPUFREQ_MIN, "768000");
-        write_sysfs(CPUFREQ_MAX, "1400000");
+        write_sysfs(CPUFREQ_MAX, "1300000");
         if allow_hotplug {
             for cpu in 1..4 {
                 write_sysfs(&format!("/sys/devices/system/cpu/cpu{}/online", cpu), "1");
             }
         }
     } else {
-        write_sysfs(CPUFREQ_MIN, "768000");
-        write_sysfs(CPUFREQ_MAX, "900000");
-        write_sysfs(CPUFREQ_GOV, "powersave");
+        // Keep idle/AOD cores pinned at 768 MHz @ 0.90 V after AOD animation settles
+        write_sysfs(CPUFREQ_MAX, "768000");
         if allow_hotplug {
             for cpu in 2..4 {
                 write_sysfs(&format!("/sys/devices/system/cpu/cpu{}/online", cpu), "0");
@@ -303,26 +544,55 @@ fn tune_power_profile(screen_on: bool) {
 }
 
 fn main() {
-    eprintln!("[ai35g-powerd] starting UNISOC SL8541E / Cortex-A53 power & haptics manager");
+    eprintln!("[ai35g-powerd] starting UNISOC SL8541E / Cortex-A53 power, AOD schedule & haptics manager");
     boot_pm_sys();
     ensure_lte_modem_off();
     init_alsa_mixer();
     spawn_vibrator_bridge();
 
+    // Ensure kernel autosleep uses safe s2idle freeze mode
+    write_sysfs("/sys/power/mem_sleep", "s2idle");
     write_sysfs("/proc/sys/vm/dirty_writeback_centisecs", "1500");
     write_sysfs("/proc/sys/vm/dirty_expire_centisecs", "3000");
-    write_sysfs("/proc/sys/vm/laptop_mode", "5");
 
-    let mut last_screen_on: Option<bool> = None;
+    let disp_state = Arc::new(AtomicU8::new(DISP_UNKNOWN));
+    spawn_mce_display_monitor(Arc::clone(&disp_state));
+    spawn_aod_schedule_watcher();
+
+    let mut capped = false;
+    let mut off_since: Option<Instant> = None;
+
+    tune_power_profile(true);
+
     loop {
+        let st = disp_state.load(Ordering::SeqCst);
         let br: u32 = read_trim(BACKLIGHT_BRIGHTNESS)
             .and_then(|s| s.parse().ok())
             .unwrap_or(1);
-        let screen_on = br > 0;
-        if last_screen_on != Some(screen_on) {
-            tune_power_profile(screen_on);
-            last_screen_on = Some(screen_on);
+
+        // Screen is considered active if MCE reports ON, or state is unknown and brightness > 25
+        let active = match st {
+            DISP_ON => true,
+            DISP_OFF => false,
+            DISP_DIM => true, // keep full clock while dimming/transitioning to AOD!
+            _ => br > 25,
+        };
+
+        if active {
+            off_since = None;
+            if capped {
+                tune_power_profile(true);
+                capped = false;
+            }
+            thread::sleep(Duration::from_millis(500));
+        } else {
+            // Wait 1.5s after entering OFF/AOD so QML fade/burn-in shift finishes at full speed
+            let started = *off_since.get_or_insert_with(Instant::now);
+            if !capped && started.elapsed() >= Duration::from_millis(1500) {
+                tune_power_profile(false);
+                capped = true;
+            }
+            thread::sleep(Duration::from_millis(if capped { 1000 } else { 300 }));
         }
-        thread::sleep(Duration::from_millis(if screen_on { 500 } else { 2000 }));
     }
 }

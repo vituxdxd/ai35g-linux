@@ -1,0 +1,16 @@
+[Unit]
+Description=Microwear ULTRA Ai 3 5G Marlin2 WCN (Wi-Fi + Bluetooth) Bootstrap
+Wants=ai35g-extract-fw.service
+After=local-fs.target ai35g-extract-fw.service
+Before=bluetooth.service wpa_supplicant.service connman.service
+ConditionPathExists=/sys/bus/platform/devices/88000000.wcn/power_state
+ConditionPathExists=/lib/firmware/wcnmodem.bin
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "echo 1 > /sys/bus/platform/devices/88000000.wcn/power_state"
+ExecStop=/bin/sh -c "echo 0 > /sys/bus/platform/devices/88000000.wcn/power_state"
+
+[Install]
+WantedBy=multi-user.target

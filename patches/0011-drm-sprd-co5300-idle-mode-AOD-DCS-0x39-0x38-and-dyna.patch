@@ -1,0 +1,198 @@
+From 1ada69130643479b4bb90f1c5ee11ce408ea92ee Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:02:21 +0000
+Subject: [PATCH 11/23] drm/sprd: co5300 idle-mode AOD (DCS 0x39/0x38) and
+ dynamic TE gating
+
+---
+ drivers/gpu/drm/panel/panel-chipone-co5300.c | 120 +++++++++++++++++--
+ drivers/gpu/drm/sprd/sprd_dpu.c              |   3 +-
+ 2 files changed, 112 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-chipone-co5300.c b/drivers/gpu/drm/panel/panel-chipone-co5300.c
+index 1cb60c61c..024c68690 100644
+--- a/drivers/gpu/drm/panel/panel-chipone-co5300.c
++++ b/drivers/gpu/drm/panel/panel-chipone-co5300.c
+@@ -12,6 +12,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ 
+ #include <drm/drm_mipi_dsi.h>
+@@ -25,8 +26,25 @@ struct co5300_panel {
+ 	struct mipi_dsi_device *dsi;
+ 	struct gpio_desc *enable_gpio;
+ 	struct gpio_desc *reset_gpio;
++	struct mutex lock;
++	bool enabled;
++	bool sleeping;
++	bool idle_mode;
+ };
+ 
++/* Put CO5300 into DCS Display Off + Sleep In when MCE sets brightness=0. */
++static bool sleep_on_zero = true;
++module_param(sleep_on_zero, bool, 0644);
++MODULE_PARM_DESC(sleep_on_zero, "enter DCS sleep-in when brightness=0 (default: true)");
++
++static bool idle_on_lpm = true;
++module_param(idle_on_lpm, bool, 0644);
++MODULE_PARM_DESC(idle_on_lpm, "enter DCS 0x39 8-color idle mode at low AOD brightness (default: true)");
++
++static unsigned int lpm_max_brightness = 20;
++module_param(lpm_max_brightness, uint, 0644);
++MODULE_PARM_DESC(lpm_max_brightness, "max brightness level treated as AOD/LPM (default: 20)");
++
+ /* Read back reg 0x0a (expect 0x9c) after display-on to prove LP/BTA link. */
+ static bool readback = true;
+ module_param(readback, bool, 0644);
+@@ -145,6 +163,12 @@ static int co5300_enable(struct drm_panel *panel)
+ 			 rb, val);
+ 	}
+ 
++	mutex_lock(&ctx->lock);
++	ctx->enabled = (dsi_ctx.accum_err == 0);
++	ctx->sleeping = false;
++	ctx->idle_mode = false;
++	mutex_unlock(&ctx->lock);
++
+ 	return dsi_ctx.accum_err;
+ }
+ 
+@@ -153,10 +177,17 @@ static int co5300_disable(struct drm_panel *panel)
+ 	struct co5300_panel *ctx = to_co5300(panel);
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 
+-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+-	mipi_dsi_msleep(&dsi_ctx, 10);
+-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+-	mipi_dsi_msleep(&dsi_ctx, 120);
++	mutex_lock(&ctx->lock);
++	ctx->enabled = false;
++	if (!ctx->sleeping) {
++		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++		mipi_dsi_msleep(&dsi_ctx, 10);
++		mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++		mipi_dsi_msleep(&dsi_ctx, 120);
++		ctx->sleeping = true;
++		ctx->idle_mode = false;
++	}
++	mutex_unlock(&ctx->lock);
+ 
+ 	return dsi_ctx.accum_err;
+ }
+@@ -194,14 +225,82 @@ static const struct drm_panel_funcs co5300_funcs = {
+ static int co5300_bl_update_status(struct backlight_device *bl)
+ {
+ 	struct mipi_dsi_device *dsi = bl_get_data(bl);
++	struct co5300_panel *ctx = mipi_dsi_get_drvdata(dsi);
++	u8 level = (u8)backlight_get_brightness(bl);
+ 	/* Same packet as U-Boot/stock 4.4.83: generic short write [0x51 level]. */
+-	u8 payload[2] = {
+-		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+-		(u8)backlight_get_brightness(bl),
+-	};
+-	ssize_t ret;
++	u8 payload[2] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, level };
++	ssize_t ret = 0;
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->enabled) {
++		mutex_unlock(&ctx->lock);
++		return 0;
++	}
+ 
+-	ret = mipi_dsi_generic_write(dsi, payload, sizeof(payload));
++	if (level == 0) {
++		ret = mipi_dsi_generic_write(dsi, payload, sizeof(payload));
++		if (ret >= 0 && sleep_on_zero && !ctx->sleeping) {
++			u8 off = MIPI_DCS_SET_DISPLAY_OFF;
++			u8 slp = MIPI_DCS_ENTER_SLEEP_MODE;
++
++			ret = mipi_dsi_generic_write(dsi, &off, 1);
++			msleep(10);
++			if (ret >= 0)
++				ret = mipi_dsi_generic_write(dsi, &slp, 1);
++			msleep(120);
++			if (ret >= 0) {
++				ctx->sleeping = true;
++				ctx->idle_mode = false;
++				dev_dbg(&dsi->dev, "CO5300 entered sleep-in\n");
++			}
++		}
++	} else {
++		if (ctx->sleeping) {
++			u8 out = MIPI_DCS_EXIT_SLEEP_MODE;
++			u8 on = MIPI_DCS_SET_DISPLAY_ON;
++			u8 norm = MIPI_DCS_ENTER_NORMAL_MODE;
++
++			ret = mipi_dsi_generic_write(dsi, &out, 1);
++			msleep(120);
++			if (ret >= 0)
++				ret = mipi_dsi_generic_write(dsi, &on, 1);
++			msleep(20);
++			if (ret >= 0)
++				ret = mipi_dsi_generic_write(dsi, &norm, 1);
++			msleep(10);
++			if (ret >= 0) {
++				ctx->sleeping = false;
++				ctx->idle_mode = false;
++				dev_dbg(&dsi->dev, "CO5300 woke from sleep-in\n");
++			}
++		}
++		if (ret >= 0) {
++			bool want_idle = idle_on_lpm && level <= lpm_max_brightness;
++
++			if (want_idle && !ctx->idle_mode) {
++				u8 idm = MIPI_DCS_ENTER_IDLE_MODE;
++
++				ret = mipi_dsi_generic_write(dsi, &idm, 1);
++				msleep(5);
++				if (ret >= 0) {
++					ctx->idle_mode = true;
++					dev_dbg(&dsi->dev, "CO5300 entered idle mode (0x39)\n");
++				}
++			} else if (!want_idle && ctx->idle_mode) {
++				u8 norm = MIPI_DCS_EXIT_IDLE_MODE;
++
++				ret = mipi_dsi_generic_write(dsi, &norm, 1);
++				msleep(5);
++				if (ret >= 0) {
++					ctx->idle_mode = false;
++					dev_dbg(&dsi->dev, "CO5300 exited idle mode (0x38)\n");
++				}
++			}
++		}
++		if (ret >= 0)
++			ret = mipi_dsi_generic_write(dsi, payload, sizeof(payload));
++	}
++	mutex_unlock(&ctx->lock);
+ 	return ret < 0 ? ret : 0;
+ }
+ 
+@@ -235,6 +334,7 @@ static int co5300_probe(struct mipi_dsi_device *dsi)
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+ 				     "failed to get reset gpio\n");
+ 
++	mutex_init(&ctx->lock);
+ 	ctx->dsi = dsi;
+ 	mipi_dsi_set_drvdata(dsi, ctx);
+ 
+diff --git a/drivers/gpu/drm/sprd/sprd_dpu.c b/drivers/gpu/drm/sprd/sprd_dpu.c
+index 616dc1190..04b54ef2e 100644
+--- a/drivers/gpu/drm/sprd/sprd_dpu.c
++++ b/drivers/gpu/drm/sprd/sprd_dpu.c
+@@ -536,7 +536,8 @@ static void sprd_dpu_init(struct sprd_dpu *dpu)
+ 		dpu_reg_set(ctx, r->dpi_ctrl, BIT_DPU_EDPI_FROM_EXTERNAL_PAD);
+ 		dpu_reg_set(ctx, r->dpi_ctrl, BIT_DPU_EDPI_TE_EN);
+ 
+-		int_mask |= BIT_DPU_INT_DONE | BIT_DPU_INT_TE;
++		/* TE IRQ is toggled dynamically by enable_vblank/disable_vblank. */
++		int_mask |= BIT_DPU_INT_DONE;
+ 	}
+ 
+ 	writel(int_mask, ctx->base + r->int_en);
+-- 
+2.43.0
+

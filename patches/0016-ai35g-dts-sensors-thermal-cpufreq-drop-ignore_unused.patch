@@ -1,0 +1,830 @@
+From 48b1305204288ef5c4d23385217bb61081a764d6 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:02:22 +0000
+Subject: [PATCH 16/23] ai35g: dts sensors/thermal/cpufreq, drop ignore_unused
+ cmdline, touch/musb fixes
+
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts |  89 +++++++++++++++-
+ arch/arm64/boot/dts/sprd/sc9832e.dtsi      | 117 +++++++++++++++------
+ drivers/input/touchscreen/ai35g_hyn_ts.c   |  66 +++++++-----
+ drivers/usb/musb/musb_gadget.c             |  14 ++-
+ drivers/usb/musb/musb_sprd.c               |   2 +-
+ drivers/usb/musb/sprd_musbhsdma.c          |  78 ++++++++++----
+ 6 files changed, 280 insertions(+), 86 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index 19b9d0c70..0dd9df00e 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -7,6 +7,7 @@
+ /dts-v1/;
+ 
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/thermal/thermal.h>
+ #include <dt-bindings/input/linux-event-codes.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include "sc9832e.dtsi"
+@@ -116,7 +117,7 @@ chosen {
+ 		#size-cells = <2>;
+ 		ranges;
+ 		stdout-path = "serial1:115200n8";
+-		bootargs = "earlycon=sprd_serial,0x70100000,115200n8 console=ttyS1,115200n8 clk_ignore_unused pd_ignore_unused ignore_loglevel";
++		bootargs = "earlycon=sprd_serial,0x70100000,115200n8 console=ttyS1,115200n8";
+ 
+ 	};
+ 
+@@ -173,8 +174,22 @@ &i2c0 {
+ 	status = "okay";
+ };
+ 
++&i2c1 {
++	status = "okay";
++};
++
+ &i2c2 {
+ 	status = "okay";
++
++	accelerometer@18 {
++		compatible = "sprd,sc7a22";
++		reg = <0x18>;
++	};
++
++	magnetometer@c {
++		compatible = "compass,af6837";
++		reg = <0x0c>;
++	};
+ };
+ 
+ &i2c3 {
+@@ -279,3 +294,75 @@ &gpu {
+ 	mali-supply = <&vddcore>;
+ 	status = "okay";
+ };
++
++&soc {
++	gpu_thm: thermal-sensor@402f0000 {
++		compatible = "sprd,r2p0-thm";
++		reg = <0x0 0x402f0000 0x0 0x100>;
++		clocks = <&aonapb_gate CLK_THM0_EB>;
++		clock-names = "enable";
++		#thermal-sensor-cells = <0>;
++		sprd,cal-k = <903>;
++		sprd,cal-b = <71290>;
++		sprd,temp-offset = <0x38>;
++	};
++
++	cpu_thm: thermal-sensor@40300000 {
++		compatible = "sprd,r2p0-thm";
++		reg = <0x0 0x40300000 0x0 0x100>;
++		clocks = <&aonapb_gate CLK_THM1_EB>;
++		clock-names = "enable";
++		#thermal-sensor-cells = <0>;
++		sprd,cal-k = <903>;
++		sprd,cal-b = <71290>;
++		sprd,temp-offset = <0x38>;
++	};
++};
++
++/ {
++	thermal-zones {
++		cpu-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <2000>;
++			thermal-sensors = <&cpu_thm>;
++
++			trips {
++				cpu_passive: cpu-passive {
++					temperature = <75000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++				cpu_crit: cpu-crit {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu_passive>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		gpu-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <2000>;
++			thermal-sensors = <&gpu_thm>;
++
++			trips {
++				gpu_crit: gpu-crit {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++	};
++};
++
++&cpu0 {
++	#cooling-cells = <2>;
++};
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e.dtsi b/arch/arm64/boot/dts/sprd/sc9832e.dtsi
+index 06fd5ec53..89d08ddea 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e.dtsi
++++ b/arch/arm64/boot/dts/sprd/sc9832e.dtsi
+@@ -22,7 +22,7 @@ cluster0 {
+ 				core1 { cpu = <&cpu1>; };
+ 				core2 { cpu = <&cpu2>; };
+ 				core3 { cpu = <&cpu3>; };
+-			};
++		};
+ 		};
+ 
+ 		cpu0: cpu@0 {
+@@ -30,6 +30,12 @@ cpu0: cpu@0 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x0 0x0>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&core_pd>;
++			clocks = <&apahb_gate CLK_MCU>, <&pll CLK_TWPLL_768M>,
++				 <&mpll CLK_MPLL>;
++			clock-names = "core", "low", "high";
++			cpu-supply = <&vddcpu>;
++			operating-points-v2 = <&cpu0_opp_table>;
+ 		};
+ 
+ 		cpu1: cpu@1 {
+@@ -37,6 +43,9 @@ cpu1: cpu@1 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x0 0x1>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&core_pd>;
++			cpu-supply = <&vddcpu>;
++			operating-points-v2 = <&cpu0_opp_table>;
+ 		};
+ 
+ 		cpu2: cpu@2 {
+@@ -44,6 +53,9 @@ cpu2: cpu@2 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x0 0x2>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&core_pd>;
++			cpu-supply = <&vddcpu>;
++			operating-points-v2 = <&cpu0_opp_table>;
+ 		};
+ 
+ 		cpu3: cpu@3 {
+@@ -51,6 +63,45 @@ cpu3: cpu@3 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x0 0x3>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&core_pd>;
++			cpu-supply = <&vddcpu>;
++			operating-points-v2 = <&cpu0_opp_table>;
++		};
++	};
++
++	cpu0_opp_table: opp-table-cpu0 {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		/* BIN 4-1-65 safe voltages (exact 3125 uV SC2721 DCDC_CPU steps) */
++		opp-768000000 {
++			opp-hz = /bits/ 64 <768000000>;
++			opp-microvolt = <900000>;
++		};
++		opp-900000000 {
++			opp-hz = /bits/ 64 <900000000>;
++			opp-microvolt = <959375>;
++		};
++		opp-1100000000 {
++			opp-hz = /bits/ 64 <1100000000>;
++			opp-microvolt = <1050000>;
++		};
++		opp-1300000000 {
++			opp-hz = /bits/ 64 <1300000000>;
++			opp-microvolt = <1137500>;
++		};
++	};
++
++	idle-states {
++		entry-method = "psci";
++
++		core_pd: core-pd {
++			compatible = "arm,idle-state";
++			entry-latency-us = <1000>;
++			exit-latency-us = <500>;
++			min-residency-us = <2500>;
++			local-timer-stop;
++			arm,psci-suspend-param = <0x10000>;
+ 		};
+ 	};
+ 
+@@ -231,7 +282,7 @@ uart1: serial@70100000 {
+ 				clocks = <&ap_clk CLK_UART1>, <&ext_26m>, <&apapb_gate CLK_UART1_EB>;
+ 				clock-names = "uart", "source", "enable";
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			i2c0: i2c@70500000 {
+ 				compatible = "sprd,sc9860-i2c";
+@@ -243,7 +294,7 @@ i2c0: i2c@70500000 {
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			i2c1: i2c@70600000 {
+ 				compatible = "sprd,sc9860-i2c";
+@@ -255,7 +306,7 @@ i2c1: i2c@70600000 {
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			i2c2: i2c@70700000 {
+ 				compatible = "sprd,sc9860-i2c";
+@@ -267,7 +318,7 @@ i2c2: i2c@70700000 {
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			i2c3: i2c@70800000 {
+ 				compatible = "sprd,sc9860-i2c";
+@@ -279,7 +330,7 @@ i2c3: i2c@70800000 {
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			spi0: spi@70a00000 {
+ 				compatible = "sprd,sc9860-spi";
+@@ -290,7 +341,7 @@ spi0: spi@70a00000 {
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			spi2: spi@70c00000 {
+ 				compatible = "sprd,sc9860-spi";
+@@ -301,7 +352,7 @@ spi2: spi@70c00000 {
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				status = "disabled";
+-			};
++		};
+ 		};
+ 
+ 		ap_ahb: ap-ahb {
+@@ -318,7 +369,7 @@ ap_dma: dma-controller@20100000 {
+ 				clocks = <&apahb_gate DMA_PUB_EB>;
+ 				clock-names = "enable";
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			usb: usb@20200000 {
+ 				compatible = "sprd,sharkle-musb";
+@@ -330,7 +381,7 @@ usb: usb@20200000 {
+ 				usb-phy = <&hsphy>;
+ 				phy-names = "usb";
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			hsphy: hsphy@20e00000 {
+ 				compatible = "sprd,sharkle-phy";
+@@ -341,7 +392,7 @@ hsphy: hsphy@20e00000 {
+ 				sprd,vdd-voltage = <3300000>;
+ 				#phy-cells = <0>;
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			sdio0: mmc@20300000 {
+ 				compatible = "sprd,sdhci-r11";
+@@ -352,7 +403,7 @@ sdio0: mmc@20300000 {
+ 				assigned-clocks = <&ap_clk CLK_SDIO0_2X>;
+ 				assigned-clock-parents = <&rpll CLK_RPLL_390M>;
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			sdio3: mmc@20600000 {
+ 				compatible = "sprd,sdhci-r11";
+@@ -363,7 +414,7 @@ sdio3: mmc@20600000 {
+ 				assigned-clocks = <&ap_clk CLK_EMMC_2X>;
+ 				assigned-clock-parents = <&rpll CLK_RPLL_390M>;
+ 				status = "disabled";
+-			};
++		};
+ 		};
+ 
+ 		aon: aon {
+@@ -378,7 +429,7 @@ hwlock: hwspinlock@33000000 {
+ 				#hwlock-cells = <1>;
+ 				clocks = <&aonapb_gate CLK_SPLK_EB>;
+ 				clock-names = "enable";
+-			};
++		};
+ 
+ 			eic_debounce: gpio@40210000 {
+ 				compatible = "sprd,sc9860-eic-debounce";
+@@ -391,7 +442,7 @@ eic_debounce: gpio@40210000 {
+ 				clocks = <&aonapb_gate CLK_EIC_EB>;
+ 				clock-names = "enable";
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			ap_gpio: gpio@40280000 {
+ 				compatible = "sprd,sc9860-gpio";
+@@ -404,12 +455,12 @@ ap_gpio: gpio@40280000 {
+ 				clocks = <&aonapb_gate CLK_GPIO_EB>;
+ 				clock-names = "enable";
+ 				status = "disabled";
+-			};
++		};
+ 
+ 			pin_controller: pinctrl@402a0000 {
+ 				compatible = "sprd,sharkle-pinctrl";
+ 				reg = <0x0 0x402a0000 0x0 0x10000>;
+-			};
++		};
+ 
+ 			adi_bus: spi@40380000 {
+ 				compatible = "sprd,sc9832e-adi";
+@@ -435,7 +486,7 @@ rtc@200 {
+ 						reg = <0x200>;
+ 						interrupt-parent = <&sc2721_pmic>;
+ 						interrupts = <1 IRQ_TYPE_LEVEL_HIGH>;
+-					};
++				};
+ 
+ 					pmic_adc: adc@400 {
+ 						compatible = "sprd,sc2721-adc";
+@@ -445,12 +496,12 @@ pmic_adc: adc@400 {
+ 						#io-channel-cells = <1>;
+ 						hwlocks = <&hwlock 4>;
+ 						vref-supply = <&vdd28>;
+-					};
++				};
+ 
+ 					vibrator@eb4 {
+ 						compatible = "sprd,sc2721-vibrator";
+ 						reg = <0xeb4>;
+-					};
++				};
+ 
+ 					regulators {
+ 						vddcpu: DCDC_CPU {
+@@ -459,7 +510,7 @@ vddcpu: DCDC_CPU {
+ 							regulator-max-microvolt = <1996000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vddcore: DCDC_CORE {
+ 							regulator-name = "vddcore";
+@@ -467,7 +518,7 @@ vddcore: DCDC_CORE {
+ 							regulator-max-microvolt = <1996000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vddmem: DCDC_MEM {
+ 							regulator-name = "vddmem";
+@@ -475,7 +526,7 @@ vddmem: DCDC_MEM {
+ 							regulator-max-microvolt = <3596875>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vddgen: DCDC_GEN {
+ 							regulator-name = "vddgen";
+@@ -483,7 +534,7 @@ vddgen: DCDC_GEN {
+ 							regulator-max-microvolt = <3796875>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vdd28: LDO_VDD28 {
+ 							regulator-name = "vdd28";
+@@ -491,7 +542,7 @@ vdd28: LDO_VDD28 {
+ 							regulator-max-microvolt = <3750000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vdddcxo: LDO_VDD18_DCXO {
+ 							regulator-name = "vdd18-dcxo";
+@@ -499,7 +550,7 @@ vdddcxo: LDO_VDD18_DCXO {
+ 							regulator-max-microvolt = <3750000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vddusb33: LDO_VDDUSB33 {
+ 							regulator-name = "vddusb33";
+@@ -507,7 +558,7 @@ vddusb33: LDO_VDDUSB33 {
+ 							regulator-max-microvolt = <3750000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vdd18: LDO_AVDD18 {
+ 							regulator-name = "avdd18";
+@@ -515,7 +566,7 @@ vdd18: LDO_AVDD18 {
+ 							regulator-max-microvolt = <1900000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vddldomem: LDO_VDDMEM {
+ 							regulator-name = "vddldomem";
+@@ -523,7 +574,7 @@ vddldomem: LDO_VDDMEM {
+ 							regulator-max-microvolt = <1400000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
++					};
+ 
+ 						vddemmccore: LDO_VDDEMMCCORE {
+ 							regulator-name = "vddemmccore";
+@@ -531,11 +582,11 @@ vddemmccore: LDO_VDDEMMCCORE {
+ 							regulator-max-microvolt = <3750000>;
+ 							regulator-ramp-delay = <25000>;
+ 							regulator-always-on;
+-						};
+ 					};
+ 				};
+ 			};
+ 		};
++		};
+ 	};
+ 
+ 	pd_gpu: power-controller-gpu {
+@@ -608,7 +659,7 @@ dpu: dpu@20800000 {
+ 		dpu_port: port {
+ 			dpu_out: endpoint {
+ 				remote-endpoint = <&dsi_in>;
+-			};
++		};
+ 		};
+ 	};
+ 
+@@ -631,14 +682,14 @@ port@0 {
+ 				reg = <0>;
+ 				dsi_in: endpoint {
+ 					remote-endpoint = <&dpu_out>;
+-				};
+ 			};
++		};
+ 
+ 			port@1 {
+ 				reg = <1>;
+ 				dsi_out: endpoint {
+-				};
+ 			};
+ 		};
++		};
+ 	};
+ };
+diff --git a/drivers/input/touchscreen/ai35g_hyn_ts.c b/drivers/input/touchscreen/ai35g_hyn_ts.c
+index a4f11fd22..bfdb61b1c 100644
+--- a/drivers/input/touchscreen/ai35g_hyn_ts.c
++++ b/drivers/input/touchscreen/ai35g_hyn_ts.c
+@@ -19,6 +19,10 @@
+ 
+ #define HYN_MAX_TOUCHES 5
+ 
++static bool debug;
++module_param(debug, bool, 0644);
++MODULE_PARM_DESC(debug, "Log raw CST3xx touch frames and validation errors");
++
+ struct hyn_ts_data {
+ 	struct i2c_client *client;
+ 	struct input_dev *input;
+@@ -61,24 +65,36 @@ static irqreturn_t hyn_ts_irq_thread(int irq, void *dev_id)
+ 	struct hyn_ts_data *ts = dev_id;
+ 	u8 buf[28] = { 0 };
+ 	u8 ack[3] = { 0xd0, 0x00, 0xab };
+-	unsigned long active_slots = 0;
+ 	unsigned int cnt, end_byte, idx = 0, i;
+-	int down_cnt = 0;
+ 
+-	if (hyn_i2c_read_reg(ts->client, 0xd000, buf, sizeof(buf)) < 0)
++	if (hyn_i2c_read_reg(ts->client, 0xd000, buf, sizeof(buf)) < 0) {
++		if (debug)
++			dev_info_ratelimited(&ts->client->dev, "hyn i2c read failed\n");
+ 		return IRQ_HANDLED;
+-	if (buf[6] != 0xab || buf[0] == 0xab)
++	}
++	if (buf[6] != 0xab || buf[0] == 0xab) {
++		if (debug)
++			dev_info_ratelimited(&ts->client->dev, "hyn bad marker b0=%02x b5=%02x b6=%02x\n",
++					     buf[0], buf[5], buf[6]);
+ 		goto out_ack;
++	}
+ 
+ 	hyn_i2c_write(ts->client, ack, 3);
+ 
+ 	cnt = buf[5] & 0x7f;
+-	if (cnt > ts->max_touches)
++	if (cnt > ts->max_touches) {
++		if (debug)
++			dev_info_ratelimited(&ts->client->dev, "hyn bad cnt=%u b0=%02x\n", cnt, buf[0]);
+ 		return IRQ_HANDLED;
++	}
+ 	if (cnt > 1) {
+ 		end_byte = cnt * 5 + 2;
+-		if (end_byte >= sizeof(buf) || buf[end_byte] != 0xab)
++		if (end_byte >= sizeof(buf) || buf[end_byte] != 0xab) {
++			if (debug)
++				dev_info_ratelimited(&ts->client->dev, "hyn bad end=%u val=%02x cnt=%u\n",
++						     end_byte, end_byte < sizeof(buf) ? buf[end_byte] : 0xff, cnt);
+ 			return IRQ_HANDLED;
++		}
+ 	}
+ 
+ 	/*
+@@ -91,8 +107,12 @@ static irqreturn_t hyn_ts_irq_thread(int irq, void *dev_id)
+ 	for (i = 0; i < cnt; i++) {
+ 		u8 id = (buf[idx] >> 4) & 0x0f;
+ 
+-		if (id >= ts->max_touches)
++		if (id >= ts->max_touches) {
++			if (debug)
++				dev_info_ratelimited(&ts->client->dev, "hyn bad id=%u i=%u cnt=%u b=%02x\n",
++						     id, i, cnt, buf[idx]);
+ 			return IRQ_HANDLED;
++		}
+ 		idx += 5;
+ 		if (i == 0)
+ 			idx += 2;
+@@ -113,29 +133,23 @@ static irqreturn_t hyn_ts_irq_thread(int irq, void *dev_id)
+ 
+ 		if (id >= ts->max_touches)
+ 			continue;
++		if (debug)
++			dev_info(&ts->client->dev, "hyn pt i=%u/%u id=%u p0=%02x sw=%u x=%u y=%u w=%u\n",
++				 i, cnt, id, p[0], sw, x, y, w);
+ 		if (sw == 3) {
+-			if (x > ts->max_x)
+-				x = ts->max_x;
+-			if (y > ts->max_y)
+-				y = ts->max_y;
++			if (x >= ts->max_x)
++				x = ts->max_x - 1;
++			if (y >= ts->max_y)
++				y = ts->max_y - 1;
+ 			input_mt_slot(ts->input, id);
+ 			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
+ 			input_report_abs(ts->input, ABS_MT_POSITION_X, x);
+ 			input_report_abs(ts->input, ABS_MT_POSITION_Y, y);
+ 			input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, w);
+-			__set_bit(id, &active_slots);
+-			down_cnt++;
+ 		}
+ 	}
+ 
+-	for (i = 0; i < ts->max_touches; i++) {
+-		if (!test_bit(i, &active_slots)) {
+-			input_mt_slot(ts->input, i);
+-			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
+-		}
+-	}
+-	input_mt_report_pointer_emulation(ts->input, true);
+-	input_report_key(ts->input, BTN_TOUCH, down_cnt > 0);
++	input_mt_sync_frame(ts->input);
+ 	input_sync(ts->input);
+ 	return IRQ_HANDLED;
+ 
+@@ -189,12 +203,12 @@ static int hyn_ts_probe(struct i2c_client *client)
+ 	__set_bit(BTN_TOUCH, ts->input->keybit);
+ 	__set_bit(INPUT_PROP_DIRECT, ts->input->propbit);
+ 
+-	input_set_abs_params(ts->input, ABS_X, 0, ts->max_x, 0, 0);
+-	input_set_abs_params(ts->input, ABS_Y, 0, ts->max_y, 0, 0);
+-	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, ts->max_x, 0, 0);
+-	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->max_y, 0, 0);
++	input_set_abs_params(ts->input, ABS_X, 0, ts->max_x - 1, 0, 0);
++	input_set_abs_params(ts->input, ABS_Y, 0, ts->max_y - 1, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, ts->max_x - 1, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->max_y - 1, 0, 0);
+ 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
+-	ret = input_mt_init_slots(ts->input, ts->max_touches, INPUT_MT_DIRECT);
++	ret = input_mt_init_slots(ts->input, ts->max_touches, INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
+ 	if (ret)
+ 		return ret;
+ 	ret = input_register_device(ts->input);
+diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
+index 273c15215..5a84b3878 100644
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -1185,10 +1185,16 @@ void musb_ep_restart(struct musb *musb, struct musb_request *req)
+ 		struct usb_request *request = &req->request;
+ 
+ 		if (is_buffer_mapped(req)) {
+-			c->channel_program(musb_ep->dma, musb_ep->packet_sz,
+-					   req->tx,
+-					   request->dma + request->actual,
+-					   request->length - request->actual);
++			if (c->channel_program(musb_ep->dma, musb_ep->packet_sz,
++					       req->tx,
++					       request->dma + request->actual,
++					       request->length - request->actual))
++				return;
++			dev_warn_ratelimited(musb->controller,
++				"sprd-restart-fail ep%u %s st=%d len=%u act=%u dma=%pad\n",
++				req->epnum, req->tx ? "TX" : "RX",
++				musb_ep->dma->status, request->length,
++				request->actual, &request->dma);
+ 			return;
+ 		}
+ 		dev_warn_ratelimited(musb->controller,
+diff --git a/drivers/usb/musb/musb_sprd.c b/drivers/usb/musb/musb_sprd.c
+index cfcb611fb..85eb6ae1b 100644
+--- a/drivers/usb/musb/musb_sprd.c
++++ b/drivers/usb/musb/musb_sprd.c
+@@ -25,7 +25,7 @@ struct sprd_musb_glue {
+ };
+ 
+ static struct musb_fifo_cfg sprd_musb_fifo_cfg[] = {
+-	MUSB_EP_FIFO_DOUBLE(1, FIFO_TX, 512),
++	MUSB_EP_FIFO_SINGLE(1, FIFO_TX, 512),
+ 	MUSB_EP_FIFO_DOUBLE(1, FIFO_RX, 512),
+ 	MUSB_EP_FIFO_DOUBLE(2, FIFO_TX, 512),
+ 	MUSB_EP_FIFO_DOUBLE(2, FIFO_RX, 512),
+diff --git a/drivers/usb/musb/sprd_musbhsdma.c b/drivers/usb/musb/sprd_musbhsdma.c
+index 763cee249..3618c9c7b 100644
+--- a/drivers/usb/musb/sprd_musbhsdma.c
++++ b/drivers/usb/musb/sprd_musbhsdma.c
+@@ -111,6 +111,8 @@ static int sprd_dma_channel_stop(struct sprd_musb_dma_channel *ch,
+ 		return 0;
+ 	}
+ 
++	/* Disable channel interrupts before asserting CHN_CLR so no stale CLEAR IRQ fires */
++	musb_writel(mbase, MUSB_DMA_CHN_INTR(bch), 0);
+ 	pause = musb_readl(mbase, MUSB_DMA_CHN_PAUSE(bch));
+ 	pause |= CHN_CLR;
+ 	musb_writel(mbase, MUSB_DMA_CHN_PAUSE(bch), pause);
+@@ -256,8 +258,13 @@ static int sprd_dma_channel_program_req(struct dma_channel *channel,
+ 	if (channel->status == MUSB_DMA_STATUS_UNKNOWN ||
+ 	    channel->status == MUSB_DMA_STATUS_BUSY) {
+ 		dev_warn_ratelimited(musb->controller,
+-			"dma-busy bch=%u %s st=%d len=%u\n",
+-			bch, ch->transmit ? "TX" : "RX", channel->status, len);
++			"dma-busy bch=%u %s st=%d len=%u cfg=0x%x intr=0x%x pause=0x%x csr=0x%x\n",
++			bch, ch->transmit ? "TX" : "RX", channel->status, len,
++			musb_readl(mbase, MUSB_DMA_CHN_CFG(bch)),
++			musb_readl(mbase, MUSB_DMA_CHN_INTR(bch)),
++			musb_readl(mbase, MUSB_DMA_CHN_PAUSE(bch)),
++			ch->transmit ? musb_readw(epio, MUSB_TXCSR) :
++				       musb_readw(epio, MUSB_RXCSR));
+ 		return 0;
+ 	}
+ 
+@@ -290,10 +297,11 @@ static int sprd_dma_channel_program_req(struct dma_channel *channel,
+ 		}
+ 		if (tx_wait >= 5000) {
+ 			static unsigned int tx_to_warn;
+-			if (++tx_to_warn <= 10)
++			if (++tx_to_warn <= 10) {
+ 				dev_warn(musb->controller,
+ 					 "tx-fifo-timeout bch=%u csr=0x%x len=%u\n",
+ 					 bch, txcsr, len);
++			}
+ 		}
+ 	}
+ 
+@@ -353,15 +361,21 @@ static int sprd_dma_channel_program_req(struct dma_channel *channel,
+ 
+ 		if ((rxcsr & rx_want) != rx_want)
+ 			musb_writew(epio, MUSB_RXCSR, rx_want);
++	} else {
++		u16 tx_want = MUSB_TXCSR_AUTOSET | MUSB_TXCSR_DMAMODE |
++			      MUSB_TXCSR_DMAENAB;
++		u16 txcsr = musb_readw(epio, MUSB_TXCSR);
++
++		if ((txcsr & tx_want) != tx_want)
++			musb_writew(epio, MUSB_TXCSR, txcsr | tx_want);
+ 	}
+ 
+ 	haddr4 = (upper_32_bits(slot_dma) & 0xf) << 4;
+ 
+-	csr = musb_readl(mbase, MUSB_DMA_CHN_INTR(bch));
+-	if (ch->transmit)
+-		csr |= CHN_LLIST_INT_EN | CHN_CLEAR_INT_EN;
+-	else
+-		csr |= CHN_USBRX_INT_EN | CHN_LLIST_INT_EN | CHN_CLEAR_INT_EN;
++	sprd_dma_clear_intr(ctrl, bch);
++	csr = CHN_LLIST_INT_EN;
++	if (!ch->transmit)
++		csr |= CHN_USBRX_INT_EN;
+ 	musb_writel(mbase, MUSB_DMA_CHN_INTR(bch), csr);
+ 
+ 	musb_writel(mbase, MUSB_DMA_CHN_LLIST_PTR(bch),
+@@ -407,9 +421,11 @@ static int sprd_dma_channel_abort(struct dma_channel *channel)
+ 
+ 	if (channel->status == MUSB_DMA_STATUS_BUSY ||
+ 	    channel->status == MUSB_DMA_STATUS_CORE_ABORT) {
+-		if (sprd_dma_channel_stop(ch, true))
+-			return -EBUSY;
++		int ret;
++		ret = sprd_dma_channel_stop(ch, true);
+ 		channel->status = MUSB_DMA_STATUS_FREE;
++		if (ret)
++			return -EBUSY;
+ 	}
+ 
+ 	return 0;
+@@ -450,27 +466,44 @@ static void sprd_dma_complete_req(struct musb *musb,
+ 	done = (request->actual >= request->length) ||
+ 	       (!is_tx && chunk_actual < ch->cur_len);
+ 
+-	/* Do not free/unmap the request while the channel can still write it */
+-	if (musb_readl(ctrl->base, MUSB_DMA_CHN_CFG(ch->channel_num)) & CHN_EN)
++	/* Wait briefly for natural CHN_EN retirement; only force CHN_CLR if stuck */
++	if (sprd_dma_wait_disable(ctrl, ch->channel_num, 200))
+ 		sprd_dma_channel_stop(ch, false);
+ 
+-	if (done)
+-		musb_g_giveback(musb_ep, request, 0);
+-
++	/* Mark channel FREE before musb_g_giveback() drops musb->lock */
+ 	ch->channel.status = MUSB_DMA_STATUS_FREE;
+ 
++	if (done) {
++		musb_g_giveback(musb_ep, request, 0);
++	}
++
+ 	mreq = musb_ep->desc ? next_request(musb_ep) : NULL;
+ 	if (!mreq)
+ 		return;
+ 
++	/* If another path already started DMA during giveback, do not clobber it */
++	if (ch->channel.status == MUSB_DMA_STATUS_BUSY)
++		return;
++
+ 	musb_ep_select(musb->mregs, epnum);
+ 	request = &mreq->request;
+-	if (request->dma != DMA_ADDR_INVALID && request->length > request->actual)
+-		sprd_dma_channel_program_req(&ch->channel, musb_ep->packet_sz,
+-					     is_tx,
+-					     request->dma + request->actual,
+-					     request->length - request->actual,
+-					     !!request->zero);
++	if (request->dma != DMA_ADDR_INVALID &&
++	    request->length > request->actual &&
++	    !((request->dma + request->actual) & 3)) {
++		if (!sprd_dma_channel_program_req(&ch->channel, musb_ep->packet_sz,
++						  is_tx,
++						  request->dma + request->actual,
++						  request->length - request->actual,
++						  !!request->zero) &&
++		    ch->channel.status != MUSB_DMA_STATUS_BUSY) {
++			dev_warn_ratelimited(musb->controller,
++				"dma-reprog-fail bch=%u %s len=%u\n",
++				ch->channel_num, is_tx ? "TX" : "RX",
++				request->length - request->actual);
++		}
++	} else {
++		musb_ep_restart(musb, mreq);
++	}
+ }
+ 
+ irqreturn_t sprd_dma_interrupt(struct musb *musb, u32 int_hsdma)
+@@ -500,6 +533,9 @@ irqreturn_t sprd_dma_interrupt(struct musb *musb, u32 int_hsdma)
+ 		}
+ 
+ 		if (intr & CHN_CLEAR_INT_MASK_STATUS) {
++			dev_warn_ratelimited(musb->controller,
++				"dma-clr-int bch=%u st=%d intr=0x%x\n",
++				bch, ch->channel.status, intr);
+ 			musb_writel(mbase, MUSB_DMA_CHN_PAUSE(bch), 0);
+ 			musb_writel(mbase, MUSB_DMA_CHN_CFG(bch), 0);
+ 			intr |= CHN_LLIST_INT_CLR | CHN_START_INT_CLR |
+-- 
+2.43.0
+

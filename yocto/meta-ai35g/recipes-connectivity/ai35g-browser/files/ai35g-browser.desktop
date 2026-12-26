@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Categories=Applications;
+Exec=/usr/bin/ai35g-browser
+Icon=ai35g-browser
+X-Asteroid-Center-Color=#00838F
+X-Asteroid-Outer-Color=#000E14
+Name=Browser
+Name[pt_BR]=Navegador
+Comment=Servo web browser adapted for Ai 3 5G
