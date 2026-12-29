@@ -1,0 +1,95 @@
+From: ai35g contributors <noreply@users.noreply.github.com>
+Subject: [PATCH] ai35g: register SC9832E CPU Energy Model and guard unbound thermal governor
+
+When thermal_zone1 (cpu-thermal) defaulted to power_allocator before
+sprd-sc9832e-cpufreq probed, re-writing policy triggered a re-bind
+where power_allocator rejected cpufreq-cpu0 ("not a power actor")
+because no Energy Model was registered. Failing both bind attempts
+left tz->governor == NULL while __thermal_zone_device_update() fell
+back to def_governor with NULL governor_data (Oops in
+power_allocator_manage+0x30) and policy_show() dereferenced
+tz->governor->name (Oops in policy_show+0x24).
+
+Register the Energy Model via cpufreq_register_em_with_opp() with
+dynamic-power-coefficient = <135> on the 28nm Cortex-A53 cores
+(cpu0..cpu3), and guard thermal_core.c and thermal_sysfs.c against
+tz->governor == NULL.
+
+---
+ arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts  | 13 +++++++++++++
+ drivers/cpufreq/sprd-sc9832e-cpufreq.c      |  1 +
+ drivers/thermal/thermal_core.c              |  4 ++--
+ drivers/thermal/thermal_sysfs.c             |  2 +-
+ 4 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+index 0000000..1111111 100644
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -517,6 +517,19 @@
+ 
+ &cpu0 {
+ 	#cooling-cells = <2>;
++	dynamic-power-coefficient = <135>;
++};
++
++&cpu1 {
++	dynamic-power-coefficient = <135>;
++};
++
++&cpu2 {
++	dynamic-power-coefficient = <135>;
++};
++
++&cpu3 {
++	dynamic-power-coefficient = <135>;
+ };
+ 
+ &ap_dma {
+diff --git a/drivers/cpufreq/sprd-sc9832e-cpufreq.c b/drivers/cpufreq/sprd-sc9832e-cpufreq.c
+index 0000000..1111111 100644
+--- a/drivers/cpufreq/sprd-sc9832e-cpufreq.c
++++ b/drivers/cpufreq/sprd-sc9832e-cpufreq.c
+@@ -205,6 +205,7 @@ static struct cpufreq_driver sprd_sc9832e_cpufreq_driver = {
+ 	.get		= sprd_sc9832e_get,
+ 	.init		= sprd_sc9832e_init,
+ 	.exit		= sprd_sc9832e_exit,
++	.register_em	= cpufreq_register_em_with_opp,
+ };
+ 
+ static int sprd_sc9832e_cpufreq_probe(struct platform_device *pdev)
+diff --git a/drivers/thermal/thermal_core.c b/drivers/thermal/thermal_core.c
+index 0000000..1111111 100644
+--- a/drivers/thermal/thermal_core.c
++++ b/drivers/thermal/thermal_core.c
+@@ -403,7 +403,7 @@ static void thermal_governor_trip_crossed(struct thermal_governor *governor,
+ 	if (trip->type == THERMAL_TRIP_HOT || trip->type == THERMAL_TRIP_CRITICAL)
+ 		return;
+ 
+-	if (governor->trip_crossed)
++	if (tz->governor && governor && governor->trip_crossed)
+ 		governor->trip_crossed(tz, trip, upward);
+ }
+ 
+@@ -589,7 +589,7 @@ void __thermal_zone_device_update(struct thermal_zone_device *tz,
+ 
+ 	thermal_zone_set_trips(tz, low, high);
+ 
+-	if (governor->manage)
++	if (tz->governor && governor && governor->manage)
+ 		governor->manage(tz);
+ 
+ 	thermal_debug_update_trip_stats(tz);
+diff --git a/drivers/thermal/thermal_sysfs.c b/drivers/thermal/thermal_sysfs.c
+index 0000000..1111111 100644
+--- a/drivers/thermal/thermal_sysfs.c
++++ b/drivers/thermal/thermal_sysfs.c
+@@ -212,7 +212,7 @@ policy_show(struct device *dev, struct device_attribute *devattr, char *buf)
+ {
+ 	struct thermal_zone_device *tz = to_thermal_zone(dev);
+ 
+-	return sysfs_emit(buf, "%s\n", tz->governor->name);
++	return sysfs_emit(buf, "%s\n", tz->governor ? tz->governor->name : "none");
+ }
+ 
+ static ssize_t

@@ -1,6 +1,6 @@
 # Bugs e ajustes encontrados no Linux 7.4.0
 
-Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (25 commits sobre a base `c912c0c963de`, licença GPL-2.0).
+Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (26 commits sobre a base `c912c0c963de`, licença GPL-2.0).
 
 ## Bugs do Linux 7.4.0 corrigidos no bring-up
 
@@ -38,6 +38,10 @@ Fora as correções acima, a série em `patches/` traz o que faltava para o apar
 - Driver GNSS integrado SharkLE GE2 (`/dev/sttygnss0`) usando `sprd-mailbox` canal 6 e `sipc-gnss` (`0023`). A calibração inicial de RF do GNSS roda antes de subir o `btwf` (mesma ordem do kernel stock 4.14) e o bloco é desligado logo em seguida, evitando queda do Wi-Fi (`reason=3`) por coexistência.
 - Decoder de vídeo H.264 stateful V4L2 clean-room para o bloco VSP SharkLE (`0024`), validado com `v4l2-compliance` (`48/48`), `ffmpeg -c:v h264_v4l2m2m` (`14/14` hashes MD5 exatos contra software), GStreamer `v4l2h264dec` e `mpv --profile=fast`.
 
+## Thermal core (`power_allocator` sem governor vinculado)
+
+No `v125`, regravar `power_allocator` em `/sys/class/thermal/thermal_zone1/policy` falhou porque `cpufreq-cpu0` não tinha Energy Model registrado. Depois que os dois binds falharam, `bind_previous_governor()` zerou `tz->governor`, mas `__thermal_zone_device_update()` caiu em `def_governor` via `thermal_get_tz_governor()` e chamou `power_allocator_manage()` com `tz->governor_data == NULL` (Oops em `power_allocator_manage+0x30`), travando a leitura de `temp` em estado D; ler `policy` em seguida disparou um segundo Oops em `policy_show+0x24`. O patch `0026` registra o Energy Model em `sprd-sc9832e-cpufreq` (`dynamic-power-coefficient = <135>` em `cpu0..cpu3`) e checa `tz->governor` em `thermal_core.c` e `thermal_sysfs.c`.
+
 ## Para envio upstream
 
-Os itens 1 a 8 são pequenos e podem virar séries separadas por subsistema (`mfd`, `pinctrl`, `gpio`, `drm/sprd`). O patch `0001` mistura correções e bring-up de placa/DTS/painel, então para enviar ao kernel oficial vale fatiar em commits menores.
+Os itens 1 a 8 e as guardas de `tz->governor` em `thermal_core.c`/`thermal_sysfs.c` (`0026`) são pequenos e podem virar séries separadas por subsistema (`mfd`, `pinctrl`, `gpio`, `drm/sprd`, `thermal`). O patch `0001` mistura correções e bring-up de placa/DTS/painel, então para enviar ao kernel oficial vale fatiar em commits menores.
