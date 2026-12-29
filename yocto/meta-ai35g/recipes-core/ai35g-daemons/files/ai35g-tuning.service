@@ -1,0 +1,11 @@
+[Unit]
+Description=AI35G DW99-inspired runtime kernel tuning
+After=local-fs.target sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c '[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 20000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us || true; [ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo never > /sys/kernel/mm/transparent_hugepage/enabled || true; [ -w /sys/class/thermal/thermal_zone0/policy ] && echo power_allocator > /sys/class/thermal/thermal_zone0/policy || true'
+
+[Install]
+WantedBy=multi-user.target

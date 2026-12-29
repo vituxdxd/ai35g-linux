@@ -21,6 +21,8 @@ SRC_URI = " \
     file://ai35g-usb-adb.service \
     file://ai35g-extract-fw.service \
     file://ai35g-wcn-init.service \
+    file://ai35g-tuning.service \
+    file://ai35g-timed.conf \
     file://ai35g_wcn_cali.bin \
     file://ai35g-usb-adb.sh \
     file://ai35g-extract-fw.sh \
@@ -38,6 +40,7 @@ SYSTEMD_SERVICE:${PN} = " \
     ai35g-usb-adb.service \
     ai35g-extract-fw.service \
     ai35g-wcn-init.service \
+    ai35g-tuning.service \
 "
 SYSTEMD_AUTO_ENABLE = "enable"
 
@@ -49,6 +52,7 @@ do_install() {
                ${D}${sysconfdir}/systemd/system/wpa_supplicant.service.d \
                ${D}${sysconfdir}/systemd/timesyncd.conf.d \
                ${D}${sysconfdir}/systemd/journald.conf.d \
+               ${D}${sysconfdir}/tmpfiles.d \
                ${D}${sysconfdir}/wpa_supplicant \
                ${D}${sysconfdir}/connman \
                ${D}${nonarch_base_libdir}/firmware
@@ -62,7 +66,8 @@ do_install() {
 
     for svc in ai35g-propd.service ai35g-powerd.service ai35g-crownd.service \
                ai35g-sensord.service \
-               ai35g-usb-adb.service ai35g-extract-fw.service ai35g-wcn-init.service; do
+               ai35g-usb-adb.service ai35g-extract-fw.service ai35g-wcn-init.service \
+               ai35g-tuning.service; do
         install -m 0644 ${UNPACKDIR}/$svc ${D}${systemd_system_unitdir}/$svc
     done
 
@@ -71,6 +76,7 @@ do_install() {
     install -m 0644 ${UNPACKDIR}/connman-main.conf ${D}${sysconfdir}/connman/main.conf
     install -m 0644 ${UNPACKDIR}/ai35g-ntp.conf ${D}${sysconfdir}/systemd/timesyncd.conf.d/ai35g-ntp.conf
     install -m 0644 ${UNPACKDIR}/99-ai35g-persistent.conf ${D}${sysconfdir}/systemd/journald.conf.d/99-ai35g-persistent.conf
+    install -m 0644 ${UNPACKDIR}/ai35g-timed.conf ${D}${sysconfdir}/tmpfiles.d/ai35g-timed.conf
     install -m 0644 ${UNPACKDIR}/ai35g_wcn_cali.bin ${D}${nonarch_base_libdir}/firmware/ai35g_wcn_cali.bin
 
     # Mask legacy usb-moded/init_gfs so ai35g-usb-adb keeps FunctionFS ADB alive reliably

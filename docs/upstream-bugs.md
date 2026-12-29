@@ -1,6 +1,6 @@
 # Bugs e ajustes encontrados no Linux 7.4.0
 
-Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (23 commits sobre a base `c912c0c963de`, licença GPL-2.0).
+Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (24 commits sobre a base `c912c0c963de`, licença GPL-2.0).
 
 ## Bugs do Linux 7.4.0 corrigidos no bring-up
 
@@ -19,8 +19,6 @@ Esses oito itens estão em `patches/0001-ai35g-mainline-Linux-7.4.0-bring-up-for
 
 No SC9832E, o Mali-T820 precisou de `HW_ISSUE_10649` em `hw_issues_t820` para ligar `JS_CONFIG_START_MMU` (patch `0003`). O AFBC em jobs multi-tile falha com `DATA_INVALID_FAULT`; em userspace o workaround é `PAN_MESA_DEBUG=noafbc`.
 
-Ao rodar o Servo 0.9.0 em cima do Panfrost no T820, um shader do WebRender também falha com `ERROR: Failed to choose spill node` mesmo com `PAN_MESA_DEBUG=noafbc`, `nofp16`, `gl3` e `nocrc`. A página continua renderizando rápido (cerca de 0,5 a 1,1 s por frame), mas o `ai35g-browser` oferece um botão para alternar para renderização por software (`llvmpipe`), que fica visualmente exata em cerca de 4 a 5 s por frame.
-
 ## USB MUSB (`sprd_musbhsdma`)
 
 Durante o uso do ADB sobre FunctionFS, um canal DMA do MUSB podia escrever um cabeçalho em memória já liberada, gerando Oops no `adbd` dentro de `memcg_charge_kernel_stack`. O patch `0010` para o canal DMA de forma síncrona antes de completar e liberar o request. O patch `0017` também adiciona callbacks de PM ao `musb_sprd`, e o `0018` ajusta o wakeup.
@@ -38,6 +36,7 @@ Fora as correções acima, a série em `patches/` traz o que faltava para o apar
 - Subsistema WCN Marlin2 nativo com bootstrap, SIPC, Bluetooth HCI (`hci0`) e Wi-Fi (`wlan0`), incluindo correção de `dscr_rsvd` (32 bytes), ordem de IEs de conexão e layout de `add_key` (`0019`, `0020`).
 - Áudio ALSA nativo SC9832E VBC + SC2721 para alto-falante e microfone, com ganho digital de +18 dB no ADC0 (`0021`, `0022`).
 - Driver GNSS integrado SharkLE GE2 (`/dev/sttygnss0`) usando `sprd-mailbox` canal 6 e `sipc-gnss` (`0023`). A calibração inicial de RF do GNSS roda antes de subir o `btwf` (mesma ordem do kernel stock 4.14) e o bloco é desligado logo em seguida, evitando queda do Wi-Fi (`reason=3`) por coexistência.
+- Decoder de vídeo H.264 stateful V4L2 clean-room para o bloco VSP SharkLE (`0024`), validado com `v4l2-compliance` (`48/48`), `ffmpeg -c:v h264_v4l2m2m` (`14/14` hashes MD5 exatos contra software), GStreamer `v4l2h264dec` e `mpv --profile=fast`.
 
 ## Para envio upstream
 

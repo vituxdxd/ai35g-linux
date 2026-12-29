@@ -3,7 +3,7 @@
 Como este projeto mantém uma camada BSP própria (`meta-ai35g`) sem forkar o AsteroidOS inteiro, o canal de distribuição fica direto em GitHub Releases no repositório `vituxdxd/ai35g-linux`. Cada versão publicada traz quatro arquivos:
 
 - `asteroid-boot.img.zst` (kernel Linux 7.4 mainline, initramfs e DTB no formato SPRD)
-- `asteroidos.ext4.zst` (rootfs AsteroidOS limpo com `ai35g-daemons`, `ai35g-browser`, `servo-bin` e `yt-dlp`)
+- `asteroidos.ext4.zst` (rootfs AsteroidOS limpo com `ai35g-daemons`, `ffmpeg`, `v4l-utils` e `mpv`)
 - `SHA256SUMS`
 - `manifest.json`
 
@@ -19,7 +19,7 @@ python3 scripts/make-release-manifest.py \
   --version v2026.12.25-k7.4-b108 \
   --channel stable \
   --kernel-version "7.4.0-ai35g" \
-  --notes "Bring-up WCN, audio, GNSS e navegador Servo"
+  --notes "Bring-up WCN, audio, GNSS e decoder VSP V4L2 H.264"
 ```
 
 Os canais previstos são `stable`, `nightly` e `testing`. Um cliente no relógio pode consultar `https://github.com/vituxdxd/ai35g-linux/releases/latest/download/manifest.json` (ou uma tag fixa por canal) e comparar o campo `version` com o instalado localmente.
@@ -34,8 +34,8 @@ Um futuro binário em Rust (`ai35g-updater`) pode seguir este fluxo:
 2. Validar a assinatura Ed25519 antes de ler qualquer URL ou hash.
 3. Baixar apenas os artefatos que mudaram (`boot` e/ou `ext4`) para `/mnt/sdcard/media/0/update/`.
 4. Conferir o SHA-256 de cada arquivo descompactado.
-5. Trocar o `asteroidos.ext4` preservando o anterior como `asteroidos-prev.ext4` e só gravar `boot` (`p32`) mantendo o watchdog de 120 segundos ativo.
-6. Se o boot novo não desarmar `/mnt/sdcard/adb_ok`, o `/wd` cai automaticamente no TWRP, onde o usuário pode reverter o arquivo anterior.
+5. Trocar o `asteroidos.ext4` preservando o anterior como `asteroidos-prev.ext4`, criar `/mnt/sdcard/.ai35g-test-boot` para ativar o watchdog de 120 segundos e gravar `boot` (`p32`).
+6. Se o boot novo não desarmar `/mnt/sdcard/adb_ok`, o `/wd` cai automaticamente no TWRP, onde o usuário pode reverter o arquivo anterior. Em boots normais, o flag é removido após a validação.
 
 ## Fluxo manual de publicação com GitHub Pro
 

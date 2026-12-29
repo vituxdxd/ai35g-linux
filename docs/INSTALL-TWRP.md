@@ -90,23 +90,23 @@ sha256sum asteroid-boot.img
 
 Se o `head` do BusyBox não aceitar `-c`, compare os primeiros blocos com `dd if=/dev/mmcblk0p32 bs=1048576 count=35 2>/dev/null | sha256sum` contra o arquivo em `/tmp/asteroid-boot.img` com o mesmo `count` (o arquivo de release já vem preenchido no tamanho da partição `boot`).
 
-## Passo 5: reiniciar e desarmar o watchdog
+## Passo 5: reiniciar (e modo watchdog opcional)
 
-O `initramfs` tem um watchdog de 120 segundos (`/wd`). Se o ADB não responder e você não criar o arquivo `/mnt/sdcard/adb_ok` nesse prazo, o relógio grava `boot-recovery` e volta sozinho para o TWRP. É uma rede de segurança para evitar brick enquanto se testa kernel.
-
-Limpe o BCB caso ainda esteja em modo recovery, remova qualquer `adb_ok` antigo e reinicie:
+Em boots normais, o `initramfs` desliga o watchdog `/wd` para evitar reinícios inesperados para o TWRP depois de ficar parado em suspensão. Quando você quiser testar um kernel novo com rede de segurança, ative o `/wd` de 120 segundos criando `/sdcard/.ai35g-test-boot` antes de reiniciar:
 
 ```sh
 ./scripts/force-twrp.sh --clear --no-reboot
-adb shell 'rm -f /sdcard/adb_ok && sync'
+adb shell 'touch /sdcard/.ai35g-test-boot && rm -f /sdcard/adb_ok && sync'
 adb reboot
 ```
 
-Assim que o sistema subir e aparecer em `adb devices` (leva cerca de 17 a 25 segundos), desarme o watchdog:
+Se o sistema subir e aparecer em `adb devices` (cerca de 17 a 25 segundos), desarme o watchdog e remova o flag para os próximos boots ficarem normais:
 
 ```sh
-adb shell 'touch /mnt/sdcard/adb_ok'
+adb shell 'touch /mnt/sdcard/adb_ok && rm -f /mnt/sdcard/.ai35g-test-boot && sync'
 ```
+
+Se você não criou `.ai35g-test-boot`, basta limpar o BCB (`./scripts/force-twrp.sh --clear --no-reboot`) e rodar `adb reboot`.
 
 ## Primeiro boot
 
@@ -137,7 +137,7 @@ adb shell 'connmanctl agent on && connmanctl connect <servico_wifi>'
 
 O agendamento do Always-On Display (AOD) fica em Settings, dentro de Display. Ele permite ligar o AOD apenas em uma janela de horário (por exemplo, de noite) para economizar bateria durante o resto do dia.
 
-O navegador fica no menu de apps como "Navegador" (`ai35g-browser`). Ele usa o motor Servo 0.9.0 com JavaScript e oferece busca e reprodução de vídeos do YouTube em 360p/480p via `yt-dlp` e GStreamer. Na tela inicial há um botão para alternar entre renderização na GPU (Panfrost, mais rápida) e software (mais fiel visualmente); a troca vale ao reabrir o app.
+Para tocar vídeo H.264 com decodificação por hardware (VSP V4L2), use `mpv` com `--profile=fast --vo=gpu --gpu-context=wayland --hwdec=v4l2m2m-copy --ao=pulse` (roda até 720p sem perda de frames).
 
 ## Como voltar para o Android
 
