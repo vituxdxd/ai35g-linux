@@ -1,6 +1,6 @@
 # Bugs e ajustes encontrados no Linux 7.4.0
 
-Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (24 commits sobre a base `c912c0c963de`, licença GPL-2.0).
+Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (25 commits sobre a base `c912c0c963de`, licença GPL-2.0).
 
 ## Bugs do Linux 7.4.0 corrigidos no bring-up
 

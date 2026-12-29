@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:50:00 +0000
+Subject: [PATCH 25/25] ai35g: DW99-inspired power/perf tuning, HS400ES, read-only efuse, IIO cache
+
+- sc9832e.dtsi: lower core_pd latency from 1000+500 us to DW99 100+700 us
+  (menu governor reaches ~85-88% core-pd residency at idle with screen on).
+- sc9832e-ai35g.dts: enable mmc-hs400-1_8v + mmc-hs400-enhanced-strobe
+  (265 MB/s measured on Samsung QE13MB), add read-only efuse@40240000 node,
+  and add sustainable-power=<1000> + 70/85/110 C trips on thermal-zones.
+- drivers/nvmem/sprd-efuse.c: add strictly read-only sprd,sc9832e-efuse
+  (blk_offset=36, blk_nums=10, blk_double=true) and clear sticky ERR_FLAG
+  before reads as required on SharkLE r6p0. Verified real silicon blk 0x27
+  = 0x20000400 (BIN 4, low_volt=1), confirming current 4-1-65 OPPs are safe.
+- drivers/cpufreq/sprd-sc9832e-cpufreq.c: set transition_latency to 500 us.
+- drivers/iio/{accel/ai35g_sc7a22,magnetometer/ai35g_af6837}.c: cache 6-byte
+  XYZ reads (35 ms TTL for SC7A22 25 Hz ODR, 15 ms for AF6837 single-shot).
+---
+--- a/arch/arm64/boot/dts/sprd/sc9832e.dtsi
++++ b/arch/arm64/boot/dts/sprd/sc9832e.dtsi
+@@ -97,8 +97,9 @@
+ 
+ 		core_pd: core-pd {
+ 			compatible = "arm,idle-state";
+-			entry-latency-us = <1000>;
+-			exit-latency-us = <500>;
++			/* DW99 SharkLE latencies: 800 us round-trip vs 1500 us */
++			entry-latency-us = <100>;
++			exit-latency-us = <700>;
+ 			min-residency-us = <2500>;
+ 			local-timer-stop;
+ 			arm,psci-suspend-param = <0x10000>;
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -154,6 +154,8 @@
+ 	cap-mmc-highspeed;
+ 	mmc-ddr-1_8v;
+ 	mmc-hs200-1_8v;
++	mmc-hs400-1_8v;
++	mmc-hs400-enhanced-strobe;
+ 	sprd,phy-delay-legacy = <0x0 0x0 0x0 0x0>;
+ 	sprd,phy-delay-mmc-highspeed = <0x0 0x0 0x0 0x0>;
+ 	sprd,phy-delay-mmc-ddr52 = <0x9f 0xb3 0x1e 0x1e>;
+@@ -343,6 +345,16 @@
+ 		clocks = <&ext_32k>;
+ 	};
+ 
++	efuse: efuse@40240000 {
++		compatible = "sprd,sc9832e-efuse";
++		reg = <0x0 0x40240000 0x0 0x10000>;
++		clocks = <&aonapb_gate CLK_EFUSE_EB>;
++		clock-names = "enable";
++		hwlocks = <&hwlock 8>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++	};
++
+ 	gpu_thm: thermal-sensor@402f0000 {
+ 		compatible = "sprd,r2p0-thm";
+ 		reg = <0x0 0x402f0000 0x0 0x100>;
+@@ -444,18 +456,24 @@
+ / {
+ 	thermal-zones {
+ 		cpu-thermal {
+-			polling-delay-passive = <250>;
+-			polling-delay = <2000>;
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			sustainable-power = <1000>;
+ 			thermal-sensors = <&cpu_thm>;
+ 
+ 			trips {
++				cpu_alert: cpu-alert {
++					temperature = <70000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
+ 				cpu_passive: cpu-passive {
+-					temperature = <75000>;
+-					hysteresis = <2000>;
++					temperature = <85000>;
++					hysteresis = <1000>;
+ 					type = "passive";
+ 				};
+ 				cpu_crit: cpu-crit {
+-					temperature = <115000>;
++					temperature = <110000>;
+ 					hysteresis = <2000>;
+ 					type = "critical";
+ 				};
+@@ -464,19 +482,31 @@
+ 			cooling-maps {
+ 				map0 {
+ 					trip = <&cpu_passive>;
++					contribution = <1024>;
+ 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+ 				};
+ 			};
+ 		};
+ 
+ 		gpu-thermal {
+-			polling-delay-passive = <250>;
+-			polling-delay = <2000>;
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			sustainable-power = <1000>;
+ 			thermal-sensors = <&gpu_thm>;
+ 
+ 			trips {
++				gpu_alert: gpu-alert {
++					temperature = <70000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++				gpu_passive: gpu-passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
+ 				gpu_crit: gpu-crit {
+-					temperature = <115000>;
++					temperature = <110000>;
+ 					hysteresis = <2000>;
+ 					type = "critical";
+ 				};
+--- a/drivers/nvmem/sprd-efuse.c
++++ b/drivers/nvmem/sprd-efuse.c
+@@ -59,6 +59,7 @@
+ 	u32 blk_nums;
+ 	u32 blk_offset;
+ 	bool blk_double;
++	bool read_only;
+ };
+ 
+ struct sprd_efuse {
+@@ -76,6 +77,14 @@
+ 	.blk_double = false,
+ };
+ 
++/* SharkLE / SC9832E ap_r6p0_efuse: factory DT block-start=0x24, block-num=0xa */
++static const struct sprd_efuse_variant_data sc9832e_data = {
++	.blk_nums = 10,
++	.blk_offset = 36,
++	.blk_double = true,
++	.read_only = true,
++};
++
+ /*
+  * On Spreadtrum platform, we have multi-subsystems will access the unique
+  * efuse controller, so we need one hardware spinlock to synchronize between
+@@ -261,6 +270,9 @@
+ 	 * Need power on the efuse before reading data from efuse, and will
+ 	 * power off the efuse after reading process.
+ 	 */
++	/* Clear any stale sticky error flag before reading (required on SharkLE r6p0) */
++	writel(SPRD_EFUSE_ERR_CLR_MASK, efuse->base + SPRD_EFUSE_ERR_CLR);
++
+ 	sprd_efuse_set_read_power(efuse, true);
+ 
+ 	/* Enable double data if asked */
+@@ -416,12 +428,13 @@
+ 
+ 	econfig.stride = 1;
+ 	econfig.word_size = 1;
+-	econfig.read_only = false;
++	econfig.read_only = efuse->data->read_only;
+ 	econfig.name = "sprd-efuse";
+ 	econfig.size = efuse->data->blk_nums * SPRD_EFUSE_BLOCK_WIDTH;
+ 	econfig.add_legacy_fixed_of_cells = true;
+ 	econfig.reg_read = sprd_efuse_read;
+-	econfig.reg_write = sprd_efuse_write;
++	if (!efuse->data->read_only)
++		econfig.reg_write = sprd_efuse_write;
+ 	econfig.priv = efuse;
+ 	econfig.dev = &pdev->dev;
+ 	nvmem = devm_nvmem_register(&pdev->dev, &econfig);
+@@ -434,6 +447,7 @@
+ }
+ 
+ static const struct of_device_id sprd_efuse_of_match[] = {
++	{ .compatible = "sprd,sc9832e-efuse", .data = &sc9832e_data },
+ 	{ .compatible = "sprd,ums312-efuse", .data = &ums312_data },
+ 	{ }
+ };
+--- a/drivers/cpufreq/sprd-sc9832e-cpufreq.c
++++ b/drivers/cpufreq/sprd-sc9832e-cpufreq.c
+@@ -22,7 +22,7 @@
+ #include <linux/regulator/consumer.h>
+ 
+ #define SPRD_CPUFREQ_VOLT_TOL_UV	5000
+-#define SPRD_CPUFREQ_TRANSITION_NS	1000000
++#define SPRD_CPUFREQ_TRANSITION_NS	500000
+ 
+ static bool allow_scale = true;
+ module_param(allow_scale, bool, 0644);
+--- a/drivers/iio/accel/ai35g_sc7a22.c
++++ b/drivers/iio/accel/ai35g_sc7a22.c
+@@ -15,6 +15,7 @@
+ 
+ #include <linux/i2c.h>
+ #include <linux/iio/iio.h>
++#include <linux/jiffies.h>
+ #include <linux/iio/sysfs.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -40,6 +41,9 @@
+ 	struct i2c_client *client;
+ 	struct mutex lock;
+ 	bool has_steps;
++	u8 xyz_cache[6];
++	unsigned long cache_jiffies;
++	bool cache_valid;
+ };
+ 
+ static int sc7a22_read_block(struct sc7a22_data *data, u8 reg, u8 *buf, u16 len)
+@@ -57,16 +61,22 @@
+ 
+ static int sc7a22_read_axes(struct sc7a22_data *data, int axis, int *val)
+ {
+-	u8 buf[2];
+ 	int ret;
+ 
+ 	guard(mutex)(&data->lock);
+-	ret = sc7a22_read_block(data, SC7A22_REG_OUT_XL + axis * 2, buf, 2);
+-	if (ret)
+-		return ret;
++	if (!data->cache_valid ||
++	    time_after(jiffies, data->cache_jiffies + msecs_to_jiffies(35))) {
++		ret = sc7a22_read_block(data, SC7A22_REG_OUT_XL,
++					data->xyz_cache, 6);
++		if (ret)
++			return ret;
++		data->cache_jiffies = jiffies;
++		data->cache_valid = true;
++	}
+ 
+ 	/* 12-bit left-justified signed two's complement */
+-	*val = (s16)(buf[0] | (buf[1] << 8)) >> 4;
++	*val = (s16)(data->xyz_cache[axis * 2] |
++		     (data->xyz_cache[axis * 2 + 1] << 8)) >> 4;
+ 	return IIO_VAL_INT;
+ }
+ 
+--- a/drivers/iio/magnetometer/ai35g_af6837.c
++++ b/drivers/iio/magnetometer/ai35g_af6837.c
+@@ -9,6 +9,7 @@
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/iio/iio.h>
++#include <linux/jiffies.h>
+ #include <linux/iio/sysfs.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -22,31 +23,40 @@
+ struct af6837_data {
+ 	struct i2c_client *client;
+ 	struct mutex lock;
++	u8 xyz_cache[6];
++	unsigned long cache_jiffies;
++	bool cache_valid;
+ };
+ 
+ static int af6837_read_axis(struct af6837_data *data, int axis, int *val)
+ {
+ 	u8 reg = AF6837_REG_DATA_XL;
+-	u8 raw[6];
+ 	struct i2c_msg msgs[2] = {
+ 		{ .addr = data->client->addr, .flags = 0, .len = 1, .buf = &reg },
+-		{ .addr = data->client->addr, .flags = I2C_M_RD, .len = 6, .buf = raw },
++		{ .addr = data->client->addr, .flags = I2C_M_RD, .len = 6, .buf = data->xyz_cache },
+ 	};
+ 	int ret;
+ 
+ 	guard(mutex)(&data->lock);
+-	ret = i2c_smbus_write_byte_data(data->client, AF6837_REG_MODE,
+-					AF6837_MODE_SINGLE);
+-	if (ret)
+-		return ret;
+-
+-	usleep_range(6000, 9000);
+-
+-	ret = i2c_transfer(data->client->adapter, msgs, 2);
+-	if (ret != 2)
+-		return ret < 0 ? ret : -EIO;
++	if (!data->cache_valid ||
++	    time_after(jiffies, data->cache_jiffies + msecs_to_jiffies(15))) {
++		ret = i2c_smbus_write_byte_data(data->client, AF6837_REG_MODE,
++						AF6837_MODE_SINGLE);
++		if (ret)
++			return ret;
++
++		usleep_range(6000, 9000);
++
++		ret = i2c_transfer(data->client->adapter, msgs, 2);
++		if (ret != 2)
++			return ret < 0 ? ret : -EIO;
++
++		data->cache_jiffies = jiffies;
++		data->cache_valid = true;
++	}
+ 
+-	*val = (s16)(raw[axis * 2] | (raw[axis * 2 + 1] << 8));
++	*val = (s16)(data->xyz_cache[axis * 2] |
++		     (data->xyz_cache[axis * 2 + 1] << 8));
+ 	return IIO_VAL_INT;
+ }
+ 

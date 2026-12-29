@@ -6,21 +6,22 @@ Mantenedor: [@vituxdxd](https://github.com/vituxdxd)
 
 Se você já tem o TWRP instalado e quer instalar direto, vá para [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md).
 
-## Estado atual (kernel v123 #117, última imagem empacotada v113 #108)
+## Estado atual (kernel v125 #2, última imagem empacotada v113 #108)
 
 | Área | Estado |
 |---|---|
-| Boot e kernel | Linux 7.4.0 (base `c912c0c963de` + 24 patches), boot via shim SPRD DTB e AVB. Watchdog `/wd` de 120 s é opt-in via `/sdcard/.ai35g-test-boot` (em boots normais fica desligado) |
+| Boot e kernel | Linux 7.4.0 (base `c912c0c963de` + 25 patches), boot via shim SPRD DTB e AVB. Watchdog `/wd` de 120 s é opt-in via `/sdcard/.ai35g-test-boot` (em boots normais fica desligado) |
 | Display e AOD | AMOLED Chipone CO5300 (412x502 @ 60 Hz, modo comando) com DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), gating dinâmico de TE e agenda de horário para o AOD no Settings |
 | GPU | Mali-T820 com Panfrost (`HW_ISSUE_10649` / `JS_CONFIG_START_MMU`). Workaround `PAN_MESA_DEBUG=noafbc` para evitar `DATA_INVALID_FAULT` em jobs multi-tile |
 | Entrada | Touch Hynitron CST3xx/CST9217 (5 pontos, filtro de frame malformado), double-tap wake upstream no MCE, botão Power (PMIC EIC) e coroa rotativa (`ai35g-crownd`) |
-| Energia e CPU | Bateria SC2721 FGU com OCV compensado por IR e status de carga, DVFS `cpufreq` (`sprd-sc9832e`) com MPLL desligado em 768 MHz, sensor térmico `sprd_r2p0_thermal` e gating de 8 clocks ociosos + `pd_gpu` |
+| Energia e CPU | Bateria SC2721 FGU com OCV compensado por IR e status de carga, DVFS `cpufreq` (`sprd-sc9832e`, `transition_latency=500 us`) com MPLL desligado em 768 MHz, `sprd-efuse` somente leitura confirmando silício `BIN 4, low_volt=1` (OPPs `4-1-65` validadas), `core-pd` em `100/700/2500 us` (`menu` mantém ~85–88% de residência ociosa vs ~27% no `teo`), `HZ_100`, `power_allocator` em CPU/GPU (`sustainable-power=1000`, trips `70/85/110 C`) e gating de 8 clocks ociosos + `pd_gpu` |
 | Wi-Fi e Bluetooth | WCN Marlin2 nativo com bootstrap, SIPC, `wlan0` e `hci0` validados simultaneamente (perda de pacotes zero no teste local) |
 | Áudio e microfone | ALSA nativo SC9832E VBC + SC2721 (alto-falante mono e microfone com +18 dB no ADC0). PulseAudio registra um aviso inofensivo `ALSA woke us up` ao abrir captura |
 | GNSS (GPS/GLONASS/BeiDou) | Driver integrado SharkLE GE2 em `/dev/sttygnss0`. Calibração inicial roda antes de subir o `btwf`, sem derrubar Wi-Fi; em ambiente interno entregou 25 KB de telemetria e pacotes PVT em 8 s |
-| Sensores | Acelerômetro SC7A22 (com contador de passos por hardware), magnetômetro AF6837 e sensor Hall 3D OCH1970 vivos em IIO/I2C; `primaryuse.conf` define `default_interval = 250` ms para reduzir interrupções ociosas no `i2c-2` |
+| Armazenamento e RAM | eMMC Samsung `QE13MB` em **HS400 Enhanced Strobe** (`265 MB/s` medidos em leitura sequencial), `ZRAM` 512 MiB LZ4, `PSI` e `MGLRU`; `THP`, `KSM`, `NUMA`, `SCHED_SMT`, `SVE`, `KEXEC`, `MEMTEST` e `RCU_TRACE` desabilitados |
+| Sensores | Acelerômetro SC7A22 (com contador de passos por hardware e cache de 6 bytes / 35 ms), magnetômetro AF6837 (cache de 6 bytes / 15 ms) e sensor Hall 3D OCH1970 vivos em IIO/I2C. Com `default_interval = 250` ms no `primaryuse.conf`, o `i2c-2` caiu de `486` para `8 IRQs/s` (`61x` menos) |
 | Vídeo por hardware (VSP) | Decoder H.264 stateful V4L2 escrito do zero (`ai35g_vsp`, patch `0024`): `48/48` no `v4l2-compliance`, `14/14` hashes MD5 exatos contra software no `ffmpeg -c:v h264_v4l2m2m` (1080p High com ~8x menos CPU total), GStreamer `v4l2h264dec` e `mpv --profile=fast --vo=gpu --gpu-context=wayland --hwdec=v4l2m2m-copy` até 720p sem drops |
-| Ajuste de runtime | `ai35g-tuning.service` aplica `schedutil/rate_limit_us=20000` (reduziu saltos `768 <-> 1300 MHz` em 8x ao vivo), `transparent_hugepage=never` e `power_allocator` no `gpu-thermal` |
+| Ajuste de runtime | `ai35g-tuning.service` aplica `schedutil/rate_limit_us=20000` (reduziu saltos `768 <-> 1300 MHz` de `105/s` para `13–19/s`), `power_allocator` nas zonas térmicas e ativa `zram0` (512 MiB LZ4) |
 | Hora e rede | `systemd-timesyncd` e ConnMan configurados para `pool.ntp.org`; `tmpfiles.d/ai35g-timed.conf` garante `/var/lib/timed/shared_events` com permissão correta. Sem credenciais de rede na imagem |
 | USB ADB | FunctionFS gerenciado por `ai35g-usb-adb.service`, com parada síncrona do canal DMA no `sprd_musbhsdma` (evita corrupção de memória que derrubava o `adbd`) |
 
@@ -32,7 +33,6 @@ Se você já tem o TWRP instalado e quer instalar direto, vá para [docs/INSTALL
 - Reset USB bruto pelo host (`USBDEVFS_RESET`) ainda pode deixar o ADB offline até reiniciar o aparelho.
 - `mpv` em 1080p perde frames (`21/60` no teste) por causa do upload CPU->GPU no Mali-T820; até 720p roda liso sem drops.
 - O navegador antigo em Servo foi removido após os testes e o build do Chromium Ozone Wayland foi descartado (não compensa em tela `412x502`); o foco ficou no pipeline V4L2 (`ffmpeg`, GStreamer e `mpv`).
-- Otimizações de `.config`/DTS inspiradas no estudo do `boot.img` do DW99 (`HZ_100`, `ZRAM`, `PSI`, `LRU_GEN`, `NVMEM_SPRD_EFUSE`, `core-pd` `100/700 us`, `cpu-thermal` `power_allocator`, cache de amostras em `SC7A22`/`AF6837` e remoção de `NUMA`/`THP`/`KSM`) aguardam o próximo build do kernel.
 - O `ai35g-updater` (atualização automática assinada por Ed25519) ainda está apenas documentado em [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md).
 
 ## Imagens de release (`v2026.12.26-k7.4-b108`)
@@ -54,7 +54,7 @@ Hashes das imagens descompactadas:
 
 ## Estrutura do repositório
 
-- `patches/`: 24 commits `git format-patch` aplicáveis sobre Linux 7.4.0 (inclui o decoder H.264 V4L2 `ai35g_vsp` no patch `0024`).
+- `patches/`: 25 commits `git format-patch` aplicáveis sobre Linux 7.4.0 (inclui o decoder H.264 V4L2 `ai35g_vsp` no `0024` e as otimizações inspiradas no DW99 no `0025`).
 - `scripts/`: `force-twrp.sh` (grava `boot-recovery` em `misc`/`mmcblk0p4` via `adb` ou gera `misc-recovery.bin` para `spd_dump`), `ai35g-extract-fw.sh`, `make-release-manifest.py`, `pack_k74.py`, `shim.S`, `rootfs-init.sh`, `wd.c`, `ai35g-usb-adb.sh` e `ai35g-sprddtb.rs`.
 - `rust/daemons/`: `ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`, `ai35g-bootimg` e `ai35g-sprddtb`.
 - `rust/tools/`: utilitários de teste (`vtouch`, `evread`, `touchdump`).

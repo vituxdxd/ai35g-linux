@@ -5,7 +5,7 @@ After=local-fs.target sysinit.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c '[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 20000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us || true; [ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo never > /sys/kernel/mm/transparent_hugepage/enabled || true; [ -w /sys/class/thermal/thermal_zone0/policy ] && echo power_allocator > /sys/class/thermal/thermal_zone0/policy || true'
+ExecStart=/bin/sh -c '[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 20000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us || true; [ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo never > /sys/kernel/mm/transparent_hugepage/enabled || true; for z in /sys/class/thermal/thermal_zone*/policy; do [ -w "$z" ] && echo power_allocator > "$z" || true; done; if [ -b /dev/zram0 ] && ! grep -q zram0 /proc/swaps; then echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true; echo 512M > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null && swapon -p 100 /dev/zram0 || true; fi'
 
 [Install]
 WantedBy=multi-user.target

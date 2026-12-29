@@ -7,7 +7,7 @@ A cópia em `yocto/meta-ai35g/` acompanha a configuração atual da imagem (kern
 ## O que a camada instala e altera
 
 - Máquina `conf/machine/ai35g.conf` sem `libhybris`, `bluebinder`, `android-system` nem módulos de kernel vendor, mantendo `android-tools-adbd` via FunctionFS, `ffmpeg`, `v4l-utils`, `mpv` e 512 MiB extras na imagem ext4 (`IMAGE_ROOTFS_EXTRA_SPACE = "524288"`).
-- `recipes-core/ai35g-daemons/`: binários Rust (`ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`), `ai35g-usb-adb.service`, `ai35g-wcn-init.service`, `ai35g-extract-fw.{sh,service}`, `ai35g-tuning.service`, `ai35g-timed.conf` (`tmpfiles.d`), `ai35g-ntp.conf` (`pool.ntp.org`), `connman-main.conf`, regras `wpa_supplicant` sem P2P e tabela de calibração `ai35g_wcn_cali.bin` (sem MAC nem serial).
+- `recipes-core/ai35g-daemons/`: binários Rust (`ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`), `ai35g-usb-adb.service`, `ai35g-wcn-init.service`, `ai35g-extract-fw.{sh,service}`, `ai35g-tuning.service` (`rate_limit_us=20000`, `power_allocator`, `zram0` 512 MiB LZ4), `ai35g-timed.conf` (`tmpfiles.d`), `ai35g-ntp.conf` (`pool.ntp.org`), `connman-main.conf`, regras `wpa_supplicant` sem P2P e tabela de calibração `ai35g_wcn_cali.bin` (sem MAC nem serial).
 - `recipes-asteroid/`: ajustes do compositor (`eglfs_kms`, `PAN_MESA_DEBUG=noafbc`, `linux-dmabuf-unstable-v1`), modo ambiente DRM para AOD, página About (`@vituxdxd`, SoC, CPU, GPU) e agenda de horário do AOD no Settings.
 - `recipes-graphics/mesa/`: Panfrost + `libclc` + `-Dlegacy-wayland=bind-wayland-display`.
 - `recipes-nemomobile/mce/`: double-tap wake upstream restaurado e correção do brilho em blank/LPM.

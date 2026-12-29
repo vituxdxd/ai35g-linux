@@ -1,0 +1,44 @@
+# AI35G Linux 7.4 optimization fragment inspired by DW99 (SL8541E) boot.img
+# Source comparison: DW99 Linux 4.14.133 vs AI35G Linux 7.4.0 #117
+# STATUS: Ready to merge & build once EPYC build host is reachable.
+
+# --- Remove heavy defconfig bloat (confirmed ON in #117, OFF in DW99) ---
+# CONFIG_TRANSPARENT_HUGEPAGE is not set
+# CONFIG_KSM is not set
+# CONFIG_NUMA is not set
+# CONFIG_SCHED_SMT is not set
+# CONFIG_ARM64_SVE is not set
+# CONFIG_KEXEC is not set
+# CONFIG_DEBUG_MEMORY_INIT is not set
+# CONFIG_MEMTEST is not set
+# CONFIG_RCU_TRACE is not set
+# CONFIG_CORESIGHT_CPU_DEBUG is not set
+
+# --- Wearable battery & timer overhead (matches DW99) ---
+CONFIG_HZ_100=y
+# CONFIG_HZ_250 is not set
+
+# --- Compressed RAM swap & pressure telemetry (matches DW99 + 7.4 MGLRU) ---
+CONFIG_ZSMALLOC=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+CONFIG_PSI=y
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+
+# --- Cortex-A53 erratum & crypto acceleration (matches DW99) ---
+CONFIG_ARM64_ERRATUM_843419=y
+CONFIG_CRYPTO_CRC32=y
+CONFIG_CRYPTO_CRC32C=y
+
+# --- Thermal & cpuidle improvements (matches DW99 + 7.4 TEO governor) ---
+CONFIG_THERMAL_DEFAULT_GOV_POWER_ALLOCATOR=y
+# CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE is not set
+CONFIG_CPU_IDLE_GOV_TEO=y
+
+# --- Silicon calibration via efuse (required for safe per-chip CPU bins & thermal cal) ---
+CONFIG_NVMEM_SPRD_EFUSE=y
+
+# --- Misc DW99 parity ---
+CONFIG_BLK_DEV_LOOP_MIN_COUNT=16
+# CONFIG_CC_OPTIMIZE_FOR_SIZE is optional; benchmark -Os vs -O2 on Cortex-A53 32 KB I-cache
