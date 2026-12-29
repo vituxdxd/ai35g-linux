@@ -21,6 +21,8 @@ SRC_URI = " \
     file://ai35g-usb-adb.service \
     file://ai35g-extract-fw.service \
     file://ai35g-wcn-init.service \
+    file://ai35g-pmsys-load.service \
+    file://ai35g-pmsys-load.py \
     file://ai35g-tuning.service \
     file://ai35g-timed.conf \
     file://ai35g_wcn_cali.bin \
@@ -40,6 +42,7 @@ SYSTEMD_SERVICE:${PN} = " \
     ai35g-usb-adb.service \
     ai35g-extract-fw.service \
     ai35g-wcn-init.service \
+    ai35g-pmsys-load.service \
     ai35g-tuning.service \
 "
 SYSTEMD_AUTO_ENABLE = "enable"
@@ -63,11 +66,12 @@ do_install() {
     install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-sensord ${D}${bindir}/ai35g-sensord
     install -m 0755 ${UNPACKDIR}/ai35g-usb-adb.sh ${D}${bindir}/ai35g-usb-adb.sh
     install -m 0755 ${UNPACKDIR}/ai35g-extract-fw.sh ${D}${bindir}/ai35g-extract-fw.sh
+    install -m 0755 ${UNPACKDIR}/ai35g-pmsys-load.py ${D}${bindir}/ai35g-pmsys-load.py
 
     for svc in ai35g-propd.service ai35g-powerd.service ai35g-crownd.service \
                ai35g-sensord.service \
                ai35g-usb-adb.service ai35g-extract-fw.service ai35g-wcn-init.service \
-               ai35g-tuning.service; do
+               ai35g-pmsys-load.service ai35g-tuning.service; do
         install -m 0644 ${UNPACKDIR}/$svc ${D}${systemd_system_unitdir}/$svc
     done
 

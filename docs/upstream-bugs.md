@@ -1,6 +1,6 @@
 # Bugs e ajustes encontrados no Linux 7.4.0
 
-Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (26 commits sobre a base `c912c0c963de`, licença GPL-2.0).
+Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (27 commits sobre a base `c912c0c963de`, licença GPL-2.0).
 
 ## Bugs do Linux 7.4.0 corrigidos no bring-up
 
@@ -41,6 +41,13 @@ Fora as correções acima, a série em `patches/` traz o que faltava para o apar
 ## Thermal core (`power_allocator` sem governor vinculado)
 
 No `v125`, regravar `power_allocator` em `/sys/class/thermal/thermal_zone1/policy` falhou porque `cpufreq-cpu0` não tinha Energy Model registrado. Depois que os dois binds falharam, `bind_previous_governor()` zerou `tz->governor`, mas `__thermal_zone_device_update()` caiu em `def_governor` via `thermal_get_tz_governor()` e chamou `power_allocator_manage()` com `tz->governor_data == NULL` (Oops em `power_allocator_manage+0x30`), travando a leitura de `temp` em estado D; ler `policy` em seguida disparou um segundo Oops em `policy_show+0x24`. O patch `0026` registra o Energy Model em `sprd-sc9832e-cpufreq` (`dynamic-power-coefficient = <135>` em `cpu0..cpu3`) e checa `tz->governor` em `thermal_core.c` e `thermal_sysfs.c`.
+
+## Deep sleep SharkLE e Oops em `ai35g_wifi` (`0027`)
+
+- `drivers/misc/ai35g_wifi.c`: ao receber frames de gerenciamento (`meta->type == 1`) durante suspend/s2idle, `cfg80211_rx_mgmt_ext+0x44` deu Oops por ponteiro nulo porque `wiphy->mgmt_stypes` não era inicializado. O patch `0027` aponta `wiphy->mgmt_stypes` para uma tabela estática zerada e protege a chamada de `cfg80211_rx_mgmt()`.
+- `drivers/media/platform/sprd/ai35g_vsp_drv.c`: `PD_MM_TOP` ficava ligado desde o boot mesmo sem uso do `/dev/video0`. Agora `ai35g_vsp_probe()` força `MASK_PD_MM_TOP_FORCE_SHUTDOWN` (`BIT(25)` em `0x402b001c`).
+- `drivers/pmdomain/sprd/ai35g-sharkle-pm.c` e `arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts`: adiciona save/restore via `syscore` para `AP_AHB` (incluindo `MERGE_S0_LPC` `0x00ac` e `M*/S*_LPC`), `AP_APB`, `AP_CLK`, `AON_APB` e `INTC` (`W1S/W1C` em `AON_INTC_EN`), gating de `DSI`/`DISPC`/`VSP`/`GSP`/`OTG`/`DMA_PUB`/`UART1`/`MM`/`GPU` e `arm,no-tick-in-suspend` no `/timer` para o `rtc_resume()` manter o relógio alinhado ao `sc2721-rtc`.
+- Em userspace, `ai35g-pmsys-load.py` carrega `pm_sys` da partição local (`mmcblk0p31`) após `ai35g-wcn-init.service`, garantindo `AON_EB1 BIT(22)` e `AON_EB2 BIT(14)` para boot a frio, reset de `CM4_SYS`/`CM4_CORE` e cópia alinhada em 32 bits até `0x5080ec00`. A causa de `ap_deep`/`pub_deep` ficarem em `+0` após o primeiro ciclo `sc2721-rtc` ainda está em aberto.
 
 ## Para envio upstream
 

@@ -1,0 +1,700 @@
+From: Vitor <vituxdxd@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:55:00 -0300
+Subject: [PATCH 27/27] ai35g: add SharkLE deep sleep, gate PD_MM_TOP, fix wifi mgmt NULL Oops
+
+Add the SharkLE syscore deep-sleep save/restore driver
+(ai35g-sharkle-pm.c), gate PD_MM_TOP off after VSP probe, mark the ARMv8
+arch timer with arm,no-tick-in-suspend so rtc_resume() injects sleep
+time from sc2721-rtc, and fix the NULL wiphy->mgmt_stypes Oops in
+ai35g_wifi.c (cfg80211_rx_mgmt_ext+0x44).
+
+Also note: userspace loads pm_sys directly from /dev/disk/by-partlabel/pm_sys
+via ai35g-pmsys-load.py (zero proprietary blobs stored in git or rootfs).
+---
+--- /dev/null	2026-12-29 21:06:18.766000000 +0000
++++ b/drivers/pmdomain/sprd/ai35g-sharkle-pm.c	2026-12-29 23:13:39.386844775 +0000
+@@ -0,0 +1,626 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * UNISOC SC9832E / SL8541E (SharkLE) deep-sleep save/restore driver.
++ *
++ * Derived from shipped SharkLE sml.img PSCI BL31 (plat/sprd/sharkle/pm.c)
++ * and stock Linux 4.4.83 pm-sharkle.c register sequence.
++ */
++
++#include <linux/debugfs.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/of.h>
++#include <linux/seq_file.h>
++#include <linux/syscore_ops.h>
++
++#define AI35G_AP_AHB_BASE		0x20e00000UL
++#define AI35G_AP_CLK_BASE		0x21500000UL
++#define AI35G_PMU_APB_BASE		0x402b0000UL
++#define AI35G_AON_APB_BASE		0x402e0000UL
++#define AI35G_AON_INTC_BASE		0x40200000UL
++#define AI35G_AP_APB_BASE		0x71300000UL
++#define AI35G_AP_INTC0_BASE		0x71400000UL
++#define AI35G_GICD_BASE			0x12001000UL
++#define AI35G_MBOX_OUTBOX_BASE		0x400a8000UL
++#define AI35G_AON_TMR_BASE		0x40050000UL
++#define REG_TMR_VAL_LO			0x0008
++#define REG_TMR_CTL			0x0010
++#define REG_TMR_INT			0x0014
++#define AI35G_REG_WIN_SIZE		0x4000
++
++/* AP_APB */
++#define REG_AP_APB_EB			0x0000
++#define REG_AP_APB_MISC_CTRL		0x0008
++#define AP_APB_UART1_EB			BIT(14)
++#define AP_APB_INTC_EB_MASK		(BIT(19) | BIT(20) | BIT(21) | BIT(22))
++
++/* AP_AHB */
++#define REG_AP_AHB_EB			0x0000
++#define REG_AP_AHB_FORCE_SLEEP_CFG	0x000c
++#define REG_AP_AHB_AUTO_SLEEP_CFG	0x0010
++#define BIT_AP_AHB_PERI_FORCE_ON	BIT(2)
++#define BIT_AP_AHB_PERI_FORCE_OFF	BIT(1)
++/* DSI(0), DISPC(1), VSP(2), GSP(3), OTG(4), DMA_PUB(5) */
++#define AP_AHB_SLEEP_GATE_MASK		(BIT(0) | BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5))
++
++/* AON_APB */
++#define REG_AON_APB_EB0			0x0000
++#define REG_AON_APB_EB1			0x0004
++#define REG_AON_APB_EB2			0x00b0
++#define REG_AON_APB_CM4_SOFT_RST	0x0114
++#define REG_AON_APB_CM4_STATUS		0x0588
++#define AON_EB0_TMR_MASK		(BIT(12) | BIT(11)) /* AP_TMR0 | AON_TMR */
++#define AON_EB0_MM_GPU_MASK		(BIT(25) | BIT(27)) /* MM_EB | GPU_EB */
++#define AON_EB0_CA53_DAP_BIT		BIT(31)
++#define AON_EB1_SLEEP_MASK		(BIT(11) | BIT(10) | BIT(9)) /* DISP_EMC | AP_TMR2 | AP_TMR1 */
++#define BIT_AON_EB1_FOR_AP_INTC		BIT(18)
++#define AON_EB2_AP_DAP_BIT		BIT(15)
++
++/* INTC */
++#define INTCV_IRQ_MSKSTS		0x0000
++#define INTCV_IRQ_EN			0x0008
++/* Matches sml.img (0x94000d3c) and pm-sharkle.c wake mask:
++ * dma(2) | sec_gpio(4) | ca53_wdg(9) | gpio(15) | kpd(17) | ana(18) | aon_tmr(26)
++ */
++#define AON_INTC_WAKE_MASK		0x04068214U
++
++/* PMU_APB */
++#define REG_PMU_PD_CA53_TOP_CFG		0x0000
++#define REG_PMU_PD_AP_SYS_CFG		0x0018
++#define REG_PMU_PD_MM_TOP_CFG		0x001c
++#define REG_PMU_PD_GPU_TOP_CFG		0x0020
++#define REG_PMU_PWR_STATUS0		0x00bc
++#define REG_PMU_PWR_STATUS1		0x00c0
++#define REG_PMU_PWR_STATUS2		0x00c4
++#define REG_PMU_SLEEP_CTRL		0x00cc
++#define REG_PMU_DDR_SLEEP_CTRL		0x00d0
++#define REG_PMU_SLEEP_STATUS		0x00d4
++#define REG_PMU_PUB_DEEP_POLL0		0x00dc
++#define REG_PMU_PUB_DEEP_POLL1		0x00e0
++#define REG_PMU_PWR_STATUS3		0x010c
++#define REG_PMU_AP_DSLP_ENA		0x0208
++#define REG_PMU_CA53_TOP_DSLP_ENA	0x0214
++#define REG_PMU_SP_SYS_DSLP_ENA		0x0218
++#define REG_PMU_CA53_TOP_SHDN_MARK	0x3010
++#define REG_PMU_AP_SYS_SHDN_MARK	0x3014
++#define REG_PMU_PUB_SYS_SHDN_MARK	0x3054
++#define REG_PMU_AP_SYS_SLEEP_CNT	0x3064
++#define REG_PMU_WCN_SYS_SLEEP_CNT	0x3070
++#define REG_PMU_AP_DEEP_SLEEP_CNT	0x3078
++#define REG_PMU_SP_SYS_DEEP_SLEEP_CNT	0x307c
++#define REG_PMU_PUB_DEEP_SLEEP_CNT	0x308c
++#define REG_PMU_AP_LIGHT_SLEEP_CNT	0x3090
++#define REG_PMU_AON_LIGHT_SLEEP_CNT	0x30a0
++
++/* Extra AP_AHB registers from stock pm-sharkle.c (saved/restored across AP_SYS power-off) */
++static const u32 ai35g_ap_ahb_extra_regs[] = {
++	0x0054, /* CA53_CKG_SEL_CFG */
++	0x0058, /* S5_LPC */
++	0x005c, /* AP_ASYNC_BRG */
++	0x0060, 0x0064, 0x0068, 0x006c, 0x0070, /* M0..M4_LPC */
++	0x0074, 0x0078, 0x007c, 0x0080, 0x0084, /* M5..M9_LPC */
++	0x0088, /* MAIN_LPC */
++	0x008c, 0x0090, 0x0094, 0x0098, 0x009c, /* S0..S4_LPC */
++	0x00ac, /* MERGE_S0_LPC */
++	0x00b0, 0x00b8, 0x00bc, /* AP_QOS0..2 */
++	0x3020, 0x3024, 0x3028, 0x302c, 0x3030, /* OTG_PHY_TUNE..OTG_CTRL1 */
++};
++
++#define AI35G_AP_CLK_FIRST		0x0020
++#define AI35G_AP_CLK_LAST		0x00b4
++#define AI35G_AP_CLK_COUNT		(((AI35G_AP_CLK_LAST - AI35G_AP_CLK_FIRST) / 4) + 1)
++
++static bool enable_syscore_prep = true;
++module_param(enable_syscore_prep, bool, 0644);
++MODULE_PARM_DESC(enable_syscore_prep, "prepare SharkLE registers on syscore suspend/resume");
++
++static bool force_peri_off = true;
++module_param(force_peri_off, bool, 0644);
++MODULE_PARM_DESC(force_peri_off, "clear PERI_FORCE_ON and set PERI_FORCE_OFF during suspend");
++
++static bool gate_aon_tmr = true;
++module_param(gate_aon_tmr, bool, 0644);
++MODULE_PARM_DESC(gate_aon_tmr, "gate AP_TMR0/1/2, AON_TMR and DISP_EMC_EB during suspend");
++
++static bool gate_ap_ahb = true;
++module_param(gate_ap_ahb, bool, 0644);
++MODULE_PARM_DESC(gate_ap_ahb, "gate DSI/DISPC/VSP/GSP/OTG/DMA_PUB in AP_AHB_EB during suspend");
++
++static bool gate_ap_apb = true;
++module_param(gate_ap_apb, bool, 0644);
++MODULE_PARM_DESC(gate_ap_apb, "gate UART1_EB in AP_APB_EB during suspend");
++
++static bool gate_aon_mm_gpu = true;
++module_param(gate_aon_mm_gpu, bool, 0644);
++MODULE_PARM_DESC(gate_aon_mm_gpu, "gate MM_EB and GPU_EB in AON_APB_EB0 during suspend");
++
++static bool gate_ca53_dap = false;
++module_param(gate_ca53_dap, bool, 0644);
++MODULE_PARM_DESC(gate_ca53_dap, "clear CA53_DAP_EB in AON_APB_EB0 during suspend");
++
++static bool clear_ap_dap = false;
++module_param(clear_ap_dap, bool, 0644);
++MODULE_PARM_DESC(clear_ap_dap, "clear AP_DAP_EB in AON_APB_EB2 during suspend");
++
++static bool enable_aon_intc_wake = true;
++module_param(enable_aon_intc_wake, bool, 0644);
++MODULE_PARM_DESC(enable_aon_intc_wake, "enable SharkLE AON_INTC wake sources during suspend");
++
++static bool set_ap_sleep_ctrl = false;
++module_param(set_ap_sleep_ctrl, bool, 0644);
++MODULE_PARM_DESC(set_ap_sleep_ctrl, "set BIT(0) AP_DEEP_SLEEP in PMU_SLEEP_CTRL during suspend");
++
++static bool stop_aon_tmr = true;
++module_param(stop_aon_tmr, bool, 0644);
++MODULE_PARM_DESC(stop_aon_tmr, "stop timer@40050000 and clear its IRQ before gating AON_TMR_EB");
++
++static bool debug_log = false;
++module_param(debug_log, bool, 0644);
++MODULE_PARM_DESC(debug_log, "print detailed gate/poll diagnostics on resume");
++
++static bool mask_mbox_in_suspend = false;
++module_param(mask_mbox_in_suspend, bool, 0644);
++MODULE_PARM_DESC(mask_mbox_in_suspend, "mask AP_INTC2 bit5 (mbox_tar_ap) and GICD 101 during suspend test");
++
++struct ai35g_sleep_cnts {
++	u32 ap_sys;
++	u32 ap_deep;
++	u32 sp_deep;
++	u32 pub_deep;
++	u32 ap_lslp;
++	u32 aon_lslp;
++	u32 wcn_sys;
++};
++
++struct ai35g_pm_state {
++	void __iomem *ap_ahb;
++	void __iomem *ap_clk;
++	void __iomem *pmu_apb;
++	void __iomem *aon_apb;
++	void __iomem *aon_intc;
++	void __iomem *ap_apb;
++	void __iomem *ap_intc[4];
++	void __iomem *gicd;
++	void __iomem *mbox_out;
++	void __iomem *aon_tmr;
++	u32 pre_tmr_ctl, pre_tmr_int, pre_tmr_val;
++	u32 post_tmr_ctl, post_tmr_int, post_tmr_val;
++	u32 pre_aon_raw, post_aon_raw;
++	bool did_stop_tmr;
++
++	u32 pre_ap_msk[4], pre_gic_pend[4], pre_mbox_fifo, pre_mbox_id, pre_mbox_lo;
++	u32 pre_sleep_ctrl, post_sleep_ctrl;
++	u32 gated_ahb_eb, gated_apb_eb, gated_aon_eb0, gated_aon_eb1, gated_aon_eb2;
++	u32 post_ap_raw[4], post_gic_pend[4], post_dslp_ap, post_dslp_top;
++	u32 post_mbox_fifo, post_mbox_id, post_mbox_lo;
++	u32 post_shdn_top, post_shdn_ap, post_shdn_pub;
++	u32 post_poll0, post_poll1;
++	u32 ahb_extra_restored, ap_clk_restored, ahb_rest_mask;
++
++	/* saved across suspend */
++	u32 ap_apb_eb;
++	u32 ap_apb_misc_ctrl;
++	u32 ap_ahb_eb;
++	u32 ap_ahb_force_sleep;
++	u32 ap_ahb_auto_sleep;
++	u32 ap_ahb_extra[ARRAY_SIZE(ai35g_ap_ahb_extra_regs)];
++	u32 ap_clk_saved[AI35G_AP_CLK_COUNT];
++	u32 aon_eb0;
++	u32 aon_eb1;
++	u32 aon_eb2;
++	u32 aon_intc_en;
++	u32 ap_intc_en[4];
++	u32 pmu_sleep_ctrl_saved;
++	bool did_gate_ahb;
++	bool did_gate_apb;
++	bool did_gate_aon_mm_gpu;
++	bool did_gate_ca53_dap;
++	bool did_clear_ap_dap;
++	bool did_set_ap_sleep_ctrl;
++
++	struct ai35g_sleep_cnts pre;
++	struct ai35g_sleep_cnts post;
++	u32 last_sleep_sts;
++	u32 last_aon_msk;
++	u32 last_ap_msk[4];
++	u32 suspend_count;
++	bool prepared;
++
++	struct dentry *dbg_dir;
++};
++
++static struct ai35g_pm_state g_pm;
++
++static void read_sleep_cnts(struct ai35g_sleep_cnts *c)
++{
++	c->ap_sys = readl_relaxed(g_pm.pmu_apb + REG_PMU_AP_SYS_SLEEP_CNT);
++	c->ap_deep = readl_relaxed(g_pm.pmu_apb + REG_PMU_AP_DEEP_SLEEP_CNT);
++	c->sp_deep = readl_relaxed(g_pm.pmu_apb + REG_PMU_SP_SYS_DEEP_SLEEP_CNT);
++	c->pub_deep = readl_relaxed(g_pm.pmu_apb + REG_PMU_PUB_DEEP_SLEEP_CNT);
++	c->ap_lslp = readl_relaxed(g_pm.pmu_apb + REG_PMU_AP_LIGHT_SLEEP_CNT);
++	c->aon_lslp = readl_relaxed(g_pm.pmu_apb + REG_PMU_AON_LIGHT_SLEEP_CNT);
++	c->wcn_sys = readl_relaxed(g_pm.pmu_apb + REG_PMU_WCN_SYS_SLEEP_CNT);
++}
++
++static int ai35g_pm_suspend(void *data)
++{
++	u32 v;
++	int i;
++
++	if (!enable_syscore_prep) {
++		g_pm.prepared = false;
++		return 0;
++	}
++
++	g_pm.ap_apb_eb = readl_relaxed(g_pm.ap_apb + REG_AP_APB_EB);
++	g_pm.ap_apb_misc_ctrl = readl_relaxed(g_pm.ap_apb + REG_AP_APB_MISC_CTRL);
++
++	g_pm.ap_ahb_eb = readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_EB);
++	g_pm.ap_ahb_force_sleep = readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_FORCE_SLEEP_CFG);
++	g_pm.ap_ahb_auto_sleep = readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_AUTO_SLEEP_CFG);
++	for (i = 0; i < ARRAY_SIZE(ai35g_ap_ahb_extra_regs); i++)
++		g_pm.ap_ahb_extra[i] = readl_relaxed(g_pm.ap_ahb + ai35g_ap_ahb_extra_regs[i]);
++	if (g_pm.ap_clk) {
++		for (i = 0; i < AI35G_AP_CLK_COUNT; i++)
++			g_pm.ap_clk_saved[i] = readl_relaxed(g_pm.ap_clk + AI35G_AP_CLK_FIRST + i * 4);
++	}
++
++	g_pm.aon_eb0 = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB0);
++	g_pm.aon_eb1 = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB1);
++	g_pm.aon_eb2 = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB2);
++
++	g_pm.aon_intc_en = readl_relaxed(g_pm.aon_intc + INTCV_IRQ_EN);
++	for (i = 0; i < 4; i++)
++		g_pm.ap_intc_en[i] = readl_relaxed(g_pm.ap_intc[i] + INTCV_IRQ_EN);
++
++	read_sleep_cnts(&g_pm.pre);
++	g_pm.pre_sleep_ctrl = readl_relaxed(g_pm.pmu_apb + REG_PMU_SLEEP_CTRL);
++	g_pm.pmu_sleep_ctrl_saved = g_pm.pre_sleep_ctrl;
++	for (i = 0; i < 4; i++) {
++		g_pm.pre_ap_msk[i] = readl_relaxed(g_pm.ap_intc[i] + INTCV_IRQ_MSKSTS);
++		g_pm.pre_gic_pend[i] = readl_relaxed(g_pm.gicd + 0x200 + i * 4);
++	}
++	g_pm.pre_mbox_fifo = readl_relaxed(g_pm.mbox_out + 0x14);
++	g_pm.pre_mbox_id = readl_relaxed(g_pm.mbox_out + 0x00);
++	g_pm.pre_mbox_lo = readl_relaxed(g_pm.mbox_out + 0x04);
++	g_pm.pre_aon_raw = readl_relaxed(g_pm.aon_intc + 0x04);
++	if (g_pm.aon_tmr) {
++		g_pm.pre_tmr_val = readl_relaxed(g_pm.aon_tmr + REG_TMR_VAL_LO);
++		g_pm.pre_tmr_ctl = readl_relaxed(g_pm.aon_tmr + REG_TMR_CTL);
++		g_pm.pre_tmr_int = readl_relaxed(g_pm.aon_tmr + REG_TMR_INT);
++	}
++
++	if (mask_mbox_in_suspend) {
++		writel_relaxed(BIT(5), g_pm.ap_intc[2] + 0x0c);
++		writel_relaxed(BIT(5), g_pm.gicd + 0x18c);
++	}
++
++	if (enable_aon_intc_wake) {
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB1);
++		writel_relaxed(v | BIT_AON_EB1_FOR_AP_INTC, g_pm.aon_apb + REG_AON_APB_EB1);
++
++		v = readl_relaxed(g_pm.ap_apb + REG_AP_APB_EB);
++		writel_relaxed(v | AP_APB_INTC_EB_MASK, g_pm.ap_apb + REG_AP_APB_EB);
++
++		writel_relaxed(g_pm.aon_intc_en | AON_INTC_WAKE_MASK,
++			       g_pm.aon_intc + INTCV_IRQ_EN);
++	}
++
++	if (force_peri_off) {
++		v = g_pm.ap_ahb_force_sleep;
++		v &= ~BIT_AP_AHB_PERI_FORCE_ON;
++		v |= BIT_AP_AHB_PERI_FORCE_OFF;
++		writel_relaxed(v, g_pm.ap_ahb + REG_AP_AHB_FORCE_SLEEP_CFG);
++	}
++
++	g_pm.did_gate_ahb = gate_ap_ahb;
++	if (g_pm.did_gate_ahb) {
++		v = readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_EB);
++		writel_relaxed(v & ~AP_AHB_SLEEP_GATE_MASK, g_pm.ap_ahb + REG_AP_AHB_EB);
++	}
++
++	g_pm.did_gate_apb = gate_ap_apb;
++	if (g_pm.did_gate_apb) {
++		v = readl_relaxed(g_pm.ap_apb + REG_AP_APB_EB);
++		writel_relaxed(v & ~AP_APB_UART1_EB, g_pm.ap_apb + REG_AP_APB_EB);
++	}
++
++	g_pm.did_stop_tmr = false;
++	if (stop_aon_tmr && g_pm.aon_tmr && (g_pm.pre_tmr_ctl & BIT(1))) {
++		writel_relaxed(g_pm.pre_tmr_ctl & ~BIT(1), g_pm.aon_tmr + REG_TMR_CTL);
++		writel_relaxed(g_pm.pre_tmr_int | BIT(3), g_pm.aon_tmr + REG_TMR_INT);
++		g_pm.did_stop_tmr = true;
++	}
++
++	if (gate_aon_tmr) {
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB0);
++		writel_relaxed(v & ~AON_EB0_TMR_MASK, g_pm.aon_apb + REG_AON_APB_EB0);
++
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB1);
++		writel_relaxed(v & ~AON_EB1_SLEEP_MASK, g_pm.aon_apb + REG_AON_APB_EB1);
++	}
++
++	g_pm.did_gate_aon_mm_gpu = gate_aon_mm_gpu;
++	g_pm.did_gate_ca53_dap = gate_ca53_dap;
++	if (g_pm.did_gate_aon_mm_gpu || g_pm.did_gate_ca53_dap) {
++		u32 clr = 0;
++
++		if (g_pm.did_gate_aon_mm_gpu)
++			clr |= AON_EB0_MM_GPU_MASK;
++		if (g_pm.did_gate_ca53_dap)
++			clr |= AON_EB0_CA53_DAP_BIT;
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB0);
++		writel_relaxed(v & ~clr, g_pm.aon_apb + REG_AON_APB_EB0);
++	}
++
++	g_pm.did_clear_ap_dap = clear_ap_dap;
++	if (g_pm.did_clear_ap_dap) {
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB2);
++		writel_relaxed(v & ~AON_EB2_AP_DAP_BIT, g_pm.aon_apb + REG_AON_APB_EB2);
++	}
++
++	g_pm.did_set_ap_sleep_ctrl = set_ap_sleep_ctrl;
++	if (g_pm.did_set_ap_sleep_ctrl)
++		writel_relaxed(BIT(0), g_pm.pmu_apb + 0x1000 + REG_PMU_SLEEP_CTRL);
++
++	wmb();
++	g_pm.gated_ahb_eb = readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_EB);
++	g_pm.gated_apb_eb = readl_relaxed(g_pm.ap_apb + REG_AP_APB_EB);
++	g_pm.gated_aon_eb0 = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB0);
++	g_pm.gated_aon_eb1 = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB1);
++	g_pm.gated_aon_eb2 = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB2);
++
++	g_pm.prepared = true;
++	return 0;
++}
++
++static void ai35g_pm_resume(void *data)
++{
++	u32 v, p0, p1, p2, p3, eb0_mask = 0;
++	int i;
++
++	if (!g_pm.prepared)
++		return;
++
++	if (g_pm.did_set_ap_sleep_ctrl && !(g_pm.pmu_sleep_ctrl_saved & BIT(0)))
++		writel(BIT(0), g_pm.pmu_apb + 0x2000 + REG_PMU_SLEEP_CTRL);
++
++	if (gate_aon_tmr)
++		eb0_mask |= AON_EB0_TMR_MASK;
++	if (g_pm.did_gate_aon_mm_gpu)
++		eb0_mask |= AON_EB0_MM_GPU_MASK;
++	if (g_pm.did_gate_ca53_dap)
++		eb0_mask |= AON_EB0_CA53_DAP_BIT;
++	if (eb0_mask) {
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB0);
++		v = (v & ~eb0_mask) | (g_pm.aon_eb0 & eb0_mask);
++		writel(v, g_pm.aon_apb + REG_AON_APB_EB0);
++	}
++
++	if (gate_aon_tmr) {
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB1);
++		v = (v & ~AON_EB1_SLEEP_MASK) | (g_pm.aon_eb1 & AON_EB1_SLEEP_MASK);
++		writel(v, g_pm.aon_apb + REG_AON_APB_EB1);
++	}
++
++	if (g_pm.did_stop_tmr && g_pm.aon_tmr) {
++		writel_relaxed(g_pm.pre_tmr_int | BIT(3), g_pm.aon_tmr + REG_TMR_INT);
++		writel_relaxed(g_pm.pre_tmr_ctl, g_pm.aon_tmr + REG_TMR_CTL);
++	}
++
++	if (g_pm.did_clear_ap_dap) {
++		v = readl_relaxed(g_pm.aon_apb + REG_AON_APB_EB2);
++		v = (v & ~AON_EB2_AP_DAP_BIT) | (g_pm.aon_eb2 & AON_EB2_AP_DAP_BIT);
++		writel(v, g_pm.aon_apb + REG_AON_APB_EB2);
++	}
++
++	writel(g_pm.ap_ahb_force_sleep, g_pm.ap_ahb + REG_AP_AHB_FORCE_SLEEP_CFG);
++	writel(g_pm.ap_ahb_auto_sleep, g_pm.ap_ahb + REG_AP_AHB_AUTO_SLEEP_CFG);
++	writel(g_pm.ap_ahb_eb, g_pm.ap_ahb + REG_AP_AHB_EB);
++
++	g_pm.ahb_extra_restored = 0;
++	g_pm.ahb_rest_mask = 0;
++	for (i = 0; i < ARRAY_SIZE(ai35g_ap_ahb_extra_regs); i++) {
++		u32 cur = readl_relaxed(g_pm.ap_ahb + ai35g_ap_ahb_extra_regs[i]);
++		if (cur != g_pm.ap_ahb_extra[i]) {
++			writel_relaxed(g_pm.ap_ahb_extra[i],
++				       g_pm.ap_ahb + ai35g_ap_ahb_extra_regs[i]);
++			g_pm.ahb_extra_restored++;
++			if (i < 32)
++				g_pm.ahb_rest_mask |= BIT(i);
++		}
++	}
++
++	writel(g_pm.ap_apb_eb, g_pm.ap_apb + REG_AP_APB_EB);
++	writel(g_pm.ap_apb_misc_ctrl, g_pm.ap_apb + REG_AP_APB_MISC_CTRL);
++
++	g_pm.ap_clk_restored = 0;
++	if (g_pm.ap_clk) {
++		for (i = 0; i < AI35G_AP_CLK_COUNT; i++) {
++			u32 off = AI35G_AP_CLK_FIRST + i * 4;
++			u32 cur = readl_relaxed(g_pm.ap_clk + off);
++			if (cur != g_pm.ap_clk_saved[i]) {
++				writel_relaxed(g_pm.ap_clk_saved[i], g_pm.ap_clk + off);
++				g_pm.ap_clk_restored++;
++			}
++		}
++	}
++	wmb();
++
++	g_pm.post_sleep_ctrl = readl_relaxed(g_pm.pmu_apb + REG_PMU_SLEEP_CTRL);
++	g_pm.post_dslp_ap = readl_relaxed(g_pm.pmu_apb + REG_PMU_AP_DSLP_ENA);
++	g_pm.post_dslp_top = readl_relaxed(g_pm.pmu_apb + REG_PMU_CA53_TOP_DSLP_ENA);
++	g_pm.post_shdn_top = readl_relaxed(g_pm.pmu_apb + REG_PMU_CA53_TOP_SHDN_MARK);
++	g_pm.post_shdn_ap = readl_relaxed(g_pm.pmu_apb + REG_PMU_AP_SYS_SHDN_MARK);
++	g_pm.post_shdn_pub = readl_relaxed(g_pm.pmu_apb + REG_PMU_PUB_SYS_SHDN_MARK);
++	g_pm.post_poll0 = readl_relaxed(g_pm.pmu_apb + REG_PMU_PUB_DEEP_POLL0);
++	g_pm.post_poll1 = readl_relaxed(g_pm.pmu_apb + REG_PMU_PUB_DEEP_POLL1);
++	g_pm.post_mbox_fifo = readl_relaxed(g_pm.mbox_out + 0x14);
++	g_pm.post_mbox_id = readl_relaxed(g_pm.mbox_out + 0x00);
++	g_pm.post_mbox_lo = readl_relaxed(g_pm.mbox_out + 0x04);
++	for (i = 0; i < 4; i++) {
++		g_pm.last_ap_msk[i] = readl_relaxed(g_pm.ap_intc[i] + INTCV_IRQ_MSKSTS);
++		g_pm.post_ap_raw[i] = readl_relaxed(g_pm.ap_intc[i] + 0x04);
++		g_pm.post_gic_pend[i] = readl_relaxed(g_pm.gicd + 0x200 + i * 4);
++		writel_relaxed(g_pm.ap_intc_en[i], g_pm.ap_intc[i] + INTCV_IRQ_EN);
++	}
++	if (mask_mbox_in_suspend)
++		writel_relaxed(BIT(5), g_pm.gicd + 0x10c);
++	g_pm.last_aon_msk = readl_relaxed(g_pm.aon_intc + INTCV_IRQ_MSKSTS);
++	g_pm.post_aon_raw = readl_relaxed(g_pm.aon_intc + 0x04);
++	if (g_pm.aon_tmr) {
++		g_pm.post_tmr_val = readl_relaxed(g_pm.aon_tmr + REG_TMR_VAL_LO);
++		g_pm.post_tmr_ctl = readl_relaxed(g_pm.aon_tmr + REG_TMR_CTL);
++		g_pm.post_tmr_int = readl_relaxed(g_pm.aon_tmr + REG_TMR_INT);
++	}
++	writel_relaxed(g_pm.aon_intc_en, g_pm.aon_intc + INTCV_IRQ_EN);
++	if (enable_aon_intc_wake)
++		writel_relaxed((~g_pm.aon_intc_en) & AON_INTC_WAKE_MASK, g_pm.aon_intc + 0x0c);
++
++	read_sleep_cnts(&g_pm.post);
++	g_pm.last_sleep_sts = readl_relaxed(g_pm.pmu_apb + REG_PMU_SLEEP_STATUS);
++	p0 = readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS0);
++	p1 = readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS1);
++	p2 = readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS2);
++	p3 = readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS3);
++
++	g_pm.suspend_count++;
++	g_pm.prepared = false;
++
++	pr_info("ai35g-pm: resume #%u ap_sys=%u(+%u) ap_deep=%u(+%u) pub_deep=%u(+%u) sp_deep=%u(+%u) ap_lslp=%u(+%u) aon_lslp=%u(+%u) wcn=%u(+%u) sts=0x%08x pwr=%08x/%08x/%08x/%08x aon_msk=0x%08x ap_msk=%08x/%08x/%08x/%08x\n",
++		g_pm.suspend_count,
++		g_pm.post.ap_sys, g_pm.post.ap_sys - g_pm.pre.ap_sys,
++		g_pm.post.ap_deep, g_pm.post.ap_deep - g_pm.pre.ap_deep,
++		g_pm.post.pub_deep, g_pm.post.pub_deep - g_pm.pre.pub_deep,
++		g_pm.post.sp_deep, g_pm.post.sp_deep - g_pm.pre.sp_deep,
++		g_pm.post.ap_lslp, g_pm.post.ap_lslp - g_pm.pre.ap_lslp,
++		g_pm.post.aon_lslp, g_pm.post.aon_lslp - g_pm.pre.aon_lslp,
++		g_pm.post.wcn_sys, g_pm.post.wcn_sys - g_pm.pre.wcn_sys,
++		g_pm.last_sleep_sts, p0, p1, p2, p3, g_pm.last_aon_msk,
++		g_pm.last_ap_msk[0], g_pm.last_ap_msk[1],
++		g_pm.last_ap_msk[2], g_pm.last_ap_msk[3]);
++	if (debug_log)
++		pr_info("ai35g-pm: gate ahb=%08x->%08x apb=%08x->%08x aon0=%08x->%08x aon1=%08x->%08x aon2=%08x->%08x ctrl=%08x->%08x shdn=%x/%x/%x poll=%08x/%08x rest=%u/%u dslp=%x/%x\n",
++		g_pm.ap_ahb_eb, g_pm.gated_ahb_eb,
++		g_pm.ap_apb_eb, g_pm.gated_apb_eb,
++		g_pm.aon_eb0, g_pm.gated_aon_eb0,
++		g_pm.aon_eb1, g_pm.gated_aon_eb1,
++		g_pm.aon_eb2, g_pm.gated_aon_eb2,
++		g_pm.pre_sleep_ctrl, g_pm.post_sleep_ctrl,
++		g_pm.post_shdn_top, g_pm.post_shdn_ap, g_pm.post_shdn_pub,
++		g_pm.post_poll0, g_pm.post_poll1,
++		g_pm.ahb_extra_restored, g_pm.ap_clk_restored,
++		g_pm.post_dslp_ap, g_pm.post_dslp_top);
++	if (debug_log)
++		pr_info("ai35g-pm: diag aon_raw=%08x->%08x ap_raw=%08x/%08x/%08x/%08x gic=%08x/%08x/%08x/%08x->%08x/%08x/%08x/%08x tmr_ctl=%x->%x tmr_int=%x->%x tmr_val=%x->%x stop=%d\n",
++			g_pm.pre_aon_raw, g_pm.post_aon_raw,
++			g_pm.post_ap_raw[0], g_pm.post_ap_raw[1], g_pm.post_ap_raw[2], g_pm.post_ap_raw[3],
++			g_pm.pre_gic_pend[0], g_pm.pre_gic_pend[1], g_pm.pre_gic_pend[2], g_pm.pre_gic_pend[3],
++			g_pm.post_gic_pend[0], g_pm.post_gic_pend[1], g_pm.post_gic_pend[2], g_pm.post_gic_pend[3],
++			g_pm.pre_tmr_ctl, g_pm.post_tmr_ctl,
++			g_pm.pre_tmr_int, g_pm.post_tmr_int,
++			g_pm.pre_tmr_val, g_pm.post_tmr_val,
++			g_pm.did_stop_tmr);
++}
++
++static const struct syscore_ops ai35g_pm_syscore_ops = {
++	.suspend = ai35g_pm_suspend,
++	.resume = ai35g_pm_resume,
++};
++
++static struct syscore ai35g_pm_syscore = {
++	.ops = &ai35g_pm_syscore_ops,
++};
++
++static int ai35g_pm_status_show(struct seq_file *s, void *unused)
++{
++	struct ai35g_sleep_cnts cur;
++
++	read_sleep_cnts(&cur);
++	seq_printf(s, "suspend_count: %u\n", g_pm.suspend_count);
++	seq_printf(s, "cnts_now: ap_sys=%u ap_deep=%u pub_deep=%u sp_deep=%u ap_lslp=%u aon_lslp=%u wcn_sys=%u\n",
++		   cur.ap_sys, cur.ap_deep, cur.pub_deep, cur.sp_deep,
++		   cur.ap_lslp, cur.aon_lslp, cur.wcn_sys);
++	seq_printf(s, "last_delta: ap_sys=%+d ap_deep=%+d pub_deep=%+d sp_deep=%+d ap_lslp=%+d aon_lslp=%+d\n",
++		   (int)(g_pm.post.ap_sys - g_pm.pre.ap_sys),
++		   (int)(g_pm.post.ap_deep - g_pm.pre.ap_deep),
++		   (int)(g_pm.post.pub_deep - g_pm.pre.pub_deep),
++		   (int)(g_pm.post.sp_deep - g_pm.pre.sp_deep),
++		   (int)(g_pm.post.ap_lslp - g_pm.pre.ap_lslp),
++		   (int)(g_pm.post.aon_lslp - g_pm.pre.aon_lslp));
++	seq_printf(s, "pmu_sleep_ctrl=0x%08x pmu_sleep_sts=0x%08x ddr_sleep_ctrl=0x%08x\n",
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_SLEEP_CTRL),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_SLEEP_STATUS),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_DDR_SLEEP_CTRL));
++	seq_printf(s, "pd_mm=0x%08x pd_gpu=0x%08x pwr_sts=%08x/%08x/%08x/%08x\n",
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_PD_MM_TOP_CFG),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_PD_GPU_TOP_CFG),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS0),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS1),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS2),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_PWR_STATUS3));
++	seq_printf(s, "dslp_ena: ap=0x%x ca53_top=0x%x sp_sys=0x%x\n",
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_AP_DSLP_ENA),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_CA53_TOP_DSLP_ENA),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_SP_SYS_DSLP_ENA));
++	seq_printf(s, "shdn_mark: ca53_top=0x%x ap_sys=0x%x pub_sys=0x%x\n",
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_CA53_TOP_SHDN_MARK),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_AP_SYS_SHDN_MARK),
++		   readl_relaxed(g_pm.pmu_apb + REG_PMU_PUB_SYS_SHDN_MARK));
++	seq_printf(s, "cm4: soft_rst=0x%08x status=0x%08x\n",
++		   readl_relaxed(g_pm.aon_apb + REG_AON_APB_CM4_SOFT_RST),
++		   readl_relaxed(g_pm.aon_apb + REG_AON_APB_CM4_STATUS));
++	seq_printf(s, "ap_ahb: eb=0x%08x frc=0x%08x auto=0x%08x\n",
++		   readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_EB),
++		   readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_FORCE_SLEEP_CFG),
++		   readl_relaxed(g_pm.ap_ahb + REG_AP_AHB_AUTO_SLEEP_CFG));
++	seq_printf(s, "last_restored: ahb_extra=%u ap_clk=%u\n",
++		   g_pm.ahb_extra_restored, g_pm.ap_clk_restored);
++	seq_printf(s, "last_wake: sts=0x%08x aon_msk=0x%08x ap_msk=%08x/%08x/%08x/%08x\n",
++		   g_pm.last_sleep_sts, g_pm.last_aon_msk,
++		   g_pm.last_ap_msk[0], g_pm.last_ap_msk[1],
++		   g_pm.last_ap_msk[2], g_pm.last_ap_msk[3]);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(ai35g_pm_status);
++
++static int __init ai35g_sharkle_pm_init(void)
++{
++	int i;
++
++	if (!of_machine_is_compatible("sprd,sc9832e") &&
++	    !of_machine_is_compatible("microwear,ai35g"))
++		return 0;
++
++	g_pm.ap_ahb = ioremap(AI35G_AP_AHB_BASE, AI35G_REG_WIN_SIZE);
++	g_pm.ap_clk = ioremap(AI35G_AP_CLK_BASE, 0x1000);
++	g_pm.pmu_apb = ioremap(AI35G_PMU_APB_BASE, AI35G_REG_WIN_SIZE);
++	g_pm.aon_apb = ioremap(AI35G_AON_APB_BASE, AI35G_REG_WIN_SIZE);
++	g_pm.aon_intc = ioremap(AI35G_AON_INTC_BASE, AI35G_REG_WIN_SIZE);
++	g_pm.ap_apb = ioremap(AI35G_AP_APB_BASE, AI35G_REG_WIN_SIZE);
++	g_pm.gicd = ioremap(AI35G_GICD_BASE, 0x1000);
++	g_pm.mbox_out = ioremap(AI35G_MBOX_OUTBOX_BASE, 0x1000);
++	g_pm.aon_tmr = ioremap(AI35G_AON_TMR_BASE, 0x100);
++	for (i = 0; i < 4; i++)
++		g_pm.ap_intc[i] = ioremap(AI35G_AP_INTC0_BASE + i * 0x100000UL,
++					  AI35G_REG_WIN_SIZE);
++
++	if (!g_pm.ap_ahb || !g_pm.pmu_apb || !g_pm.aon_apb || !g_pm.aon_intc ||
++	    !g_pm.ap_apb || !g_pm.ap_intc[0] || !g_pm.ap_intc[1] ||
++	    !g_pm.ap_intc[2] || !g_pm.ap_intc[3]) {
++		pr_err("ai35g-pm: failed to ioremap SharkLE PM registers\n");
++		return -ENOMEM;
++	}
++
++	register_syscore(&ai35g_pm_syscore);
++	g_pm.dbg_dir = debugfs_create_dir("ai35g_pm", NULL);
++	if (!IS_ERR_OR_NULL(g_pm.dbg_dir))
++		debugfs_create_file("status", 0444, g_pm.dbg_dir, NULL,
++				    &ai35g_pm_status_fops);
++
++	pr_info("ai35g-pm: SharkLE syscore deep-sleep save/restore ready (late)\n");
++	return 0;
++}
++late_initcall(ai35g_sharkle_pm_init);
+--- a/drivers/pmdomain/sprd/Makefile	2026-12-26 02:17:00.000000000 +0000
++++ b/drivers/pmdomain/sprd/Makefile	2026-12-29 22:13:33.183517832 +0000
+@@ -1,2 +1,3 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SPRD_SC9832E_PM_DOMAIN) += sc9832e-pd.o
++obj-$(CONFIG_SPRD_SC9832E_PM_DOMAIN) += ai35g-sharkle-pm.o
+--- a/drivers/media/platform/sprd/ai35g_vsp_drv.c	2026-12-26 02:17:00.000000000 +0000
++++ b/drivers/media/platform/sprd/ai35g_vsp_drv.c	2026-12-29 22:13:33.183517832 +0000
+@@ -862,6 +862,11 @@
+ 	if (ret)
+ 		goto err_m2m;
+ 
++	/* Gate PD_MM_TOP off from boot until /dev/video0 is opened. */
++	regmap_update_bits(vsp->pmu_apb, REG_PMU_APB_PD_MM_TOP_CFG,
++			   MASK_PD_MM_TOP_FORCE_SHUTDOWN,
++			   MASK_PD_MM_TOP_FORCE_SHUTDOWN);
++
+ 	ai35g_vsp_debugfs_init(vsp);
+ 	dev_info(dev, "UNISOC SharkLE VSP V4L2 M2M decoder registered as /dev/%s (irq=%d)\n",
+ 		 video_device_node_name(vfd), vsp->irq);
+--- a/drivers/misc/ai35g_wifi.c	2026-12-26 02:17:00.000000000 +0000
++++ b/drivers/misc/ai35g_wifi.c	2026-12-29 22:24:01.989686022 +0000
+@@ -374,7 +374,7 @@
+ 						GFP_KERNEL);
+ 		if (bss)
+ 			cfg80211_put_bss(w->wiphy, bss);
+-	} else if (meta->type == 1) {
++	} else if (meta->type == 1 && w->wiphy->mgmt_stypes && w->wdev.wiphy) {
+ 		cfg80211_rx_mgmt(&w->wdev, freq, (s32)meta->signal * 100,
+ 				 frame, frame_len, 0);
+ 	}
+@@ -1027,7 +1027,11 @@
+ 		ai35g_derive_wifi_mac(w->mac);
+ 
+ 		set_wiphy_dev(wiphy, parent);
++		static const struct ieee80211_txrx_stypes ai35g_mgmt_stypes[NUM_NL80211_IFTYPES] = {
++			[NL80211_IFTYPE_STATION] = { .tx = 0, .rx = 0 },
++		};
+ 		wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
++		wiphy->mgmt_stypes = ai35g_mgmt_stypes;
+ 		wiphy->bands[NL80211_BAND_2GHZ] = &ai35g_band_2ghz;
+ 		wiphy->max_scan_ssids = 12;
+ 		wiphy->max_scan_ie_len = 512;
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -560,3 +560,12 @@
+ 		status = "okay";
+ 	};
+ };
++
++/ {
++	timer {
++		/* CNTPCT_EL0 pauses when SharkLE AP_SYS/PUB_SYS cut 26 MHz XTL in deep sleep;
++		 * let rtc_resume() inject elapsed sleep time from sc2721-rtc instead.
++		 */
++		arm,no-tick-in-suspend;
++	};
++};

@@ -1,0 +1,12 @@
+[Unit]
+Description=Load UNISOC SharkLE Cortex-M4 pm_sys firmware for deep sleep
+After=local-fs.target ai35g-wcn-init.service
+ConditionPathExists=/dev/disk/by-partlabel/pm_sys
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ai35g-pmsys-load.py
+
+[Install]
+WantedBy=multi-user.target

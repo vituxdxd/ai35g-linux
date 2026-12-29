@@ -6,16 +6,17 @@ Mantenedor: [@vituxdxd](https://github.com/vituxdxd)
 
 Se você já tem o TWRP instalado e quer instalar direto, vá para [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md).
 
-## Estado atual (kernel v126 #3, última imagem empacotada v113 #108)
+## Estado atual (kernel v133 #10, última imagem empacotada v113 #108)
 
 | Área | Estado |
 |---|---|
-| Boot e kernel | Linux 7.4.0 (base `c912c0c963de` + 26 patches), boot via shim SPRD DTB e AVB. Watchdog `/wd` de 120 s é opt-in via `/sdcard/.ai35g-test-boot` (em boots normais fica desligado) |
+| Boot e kernel | Linux 7.4.0 (base `c912c0c963de` + 27 patches), boot via shim SPRD DTB e AVB. Watchdog `/wd` de 120 s é opt-in via `/sdcard/.ai35g-test-boot` (em boots normais fica desligado) |
 | Display e AOD | AMOLED Chipone CO5300 (412x502 @ 60 Hz, modo comando) com DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), gating dinâmico de TE e agenda de horário para o AOD no Settings |
 | GPU | Mali-T820 com Panfrost (`HW_ISSUE_10649` / `JS_CONFIG_START_MMU`). Workaround `PAN_MESA_DEBUG=noafbc` para evitar `DATA_INVALID_FAULT` em jobs multi-tile |
 | Entrada | Touch Hynitron CST3xx/CST9217 (5 pontos, filtro de frame malformado), double-tap wake upstream no MCE, botão Power (PMIC EIC) e coroa rotativa (`ai35g-crownd`) |
-| Energia e CPU | Bateria SC2721 FGU com OCV compensado por IR e status de carga, DVFS `cpufreq` (`sprd-sc9832e`, `transition_latency=500 us`, Energy Model registrado via `dynamic-power-coefficient = <135>`) com MPLL desligado em 768 MHz, `sprd-efuse` somente leitura confirmando silício `BIN 4, low_volt=1` (OPPs `4-1-65` validadas), `core-pd` em `100/700/2500 us` (`menu` mantém ~85–88% de residência ociosa vs ~27% no `teo`), `HZ_100`, `power_allocator` em CPU/GPU (`sustainable-power=1000`, trips `70/85/110 C`, re-bind validado sem Oops) e gating de 8 clocks ociosos + `pd_gpu` |
-| Wi-Fi e Bluetooth | WCN Marlin2 nativo com bootstrap, SIPC, `wlan0` e `hci0` validados simultaneamente (perda de pacotes zero no teste local) |
+| Energia e CPU | Bateria SC2721 FGU com OCV compensado por IR e status de carga, DVFS `cpufreq` (`sprd-sc9832e`, `transition_latency=500 us`, Energy Model registrado via `dynamic-power-coefficient = <135>`) com MPLL desligado em 768 MHz, `sprd-efuse` somente leitura confirmando silício `BIN 4, low_volt=1` (OPPs `4-1-65` validadas), `core-pd` em `100/700/2500 us` (`menu` mantém ~85–88% de residência ociosa vs ~27% no `teo`), `HZ_100`, `power_allocator` em CPU/GPU (`sustainable-power=1000`, trips `70/85/110 C`, re-bind validado sem Oops) e gating de 8 clocks ociosos, `pd_gpu` e `PD_MM_TOP` (desligado no boot até abrir `/dev/video0`) |
+| Deep sleep (`mem=deep`) | `ai35g-pmsys-load.service` lê o firmware Cortex-M4 `pm_sys` direto da partição local `/dev/disk/by-partlabel/pm_sys` após `ai35g-wcn-init.service`, habilita `AON_EB1 BIT(22)` / `AON_EB2 BIT(14)` para boot a frio, solta `CM4_SYS_SOFT_RST`/`CM4_CORE_SOFT_RST` e troca `mem_sleep` para `deep` quando `cm4_sts=0x2` e `sp_dslp_ena=0x1`. O patch `0027` (`ai35g-sharkle-pm.c` + `arm,no-tick-in-suspend`) faz save/restore de `AP_AHB`/`AP_APB`/`AP_CLK`/`AON_APB`/`INTC` e mantém o relógio sincronizado com o `sc2721-rtc`. Em testes controlados (`d_wall == d_rtc`), o primeiro ciclo após o boot desliga `AP_SYS` + `PUB_SYS` (`ap_deep=+1`, `pub_deep=+1`, `ap_lslp=+1`, 15 registradores `AP_AHB` e 6 `AP_CLK` restaurados) e acorda pelo alarme do `sc2721-rtc` |
+| Wi-Fi e Bluetooth | WCN Marlin2 nativo com bootstrap, SIPC, `wlan0` e `hci0` validados simultaneamente (perda de pacotes zero no teste local). Patch `0027` corrige o Oops em `cfg80211_rx_mgmt_ext+0x44` inicializando `wiphy->mgmt_stypes` |
 | Áudio e microfone | ALSA nativo SC9832E VBC + SC2721 (alto-falante mono e microfone com +18 dB no ADC0). PulseAudio registra um aviso inofensivo `ALSA woke us up` ao abrir captura |
 | GNSS (GPS/GLONASS/BeiDou) | Driver integrado SharkLE GE2 em `/dev/sttygnss0`. Calibração inicial roda antes de subir o `btwf`, sem derrubar Wi-Fi; em ambiente interno entregou 25 KB de telemetria e pacotes PVT em 8 s |
 | Armazenamento e RAM | eMMC Samsung `QE13MB` em **HS400 Enhanced Strobe** (`265 MB/s` medidos em leitura sequencial), `ZRAM` 512 MiB LZ4, `PSI` e `MGLRU`; `THP`, `KSM`, `NUMA`, `SCHED_SMT`, `SVE`, `KEXEC`, `MEMTEST` e `RCU_TRACE` desabilitados |
@@ -27,6 +28,7 @@ Se você já tem o TWRP instalado e quer instalar direto, vá para [docs/INSTALL
 
 ## O que ainda não foi validado ou está ausente
 
+- Deep sleep repetido entre ciclos seguidos: após o primeiro ciclo `ap_deep=+1` / `pub_deep=+1` acordar pelo `sc2721-rtc`, os ciclos seguintes dormem pelo tempo exato do RTC (`d_wall == d_rtc`), mas `ap_deep`/`pub_deep` ficaram em `+0` nos testes de 7 a 20 s (`AP_AHB` não resetou). O consumo fora do cabo USB em `deep` também ainda precisa ser medido; além disso, o fix de boot a frio em `ai35g-pmsys-load.py` (`AON_EB1 BIT(22)` e `AON_EB2 BIT(14)`) ainda precisa ser confirmado após um reboot completo pelo botão Power.
 - Fix de satélite GPS ao ar livre (`$GPGGA`/`$GNRMC`): o driver e a recepção RF funcionam dentro de casa, mas falta teste a céu aberto.
 - Contagem de passos em caminhada (`SC7A22`) e calibração hard-iron da bússola (`AF6837`).
 - Sensor cardíaco/PPG e brilho automático: não responderam no barramento I2C mesmo com `vddsim2` ligado (a imagem de fábrica também marca `jx.heartrate=false`).
@@ -50,11 +52,11 @@ Hashes das imagens descompactadas:
 
 ## Firmwares proprietários
 
-`wcnmodem.bin`, `gpsgl.bin` e `gpsbd.bin` não estão no repositório nem na release por motivo de direito autoral e compatibilidade entre lotes de hardware. No primeiro boot, o serviço `ai35g-extract-fw.service` roda `scripts/ai35g-extract-fw.sh`, lê as partições `mmcblk0p25`, `mmcblk0p23` e `mmcblk0p24` em modo somente leitura e grava os três arquivos em `/lib/firmware/`. Detalhes em [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md).
+`wcnmodem.bin`, `gpsgl.bin` e `gpsbd.bin` não estão no repositório nem na release por motivo de direito autoral e compatibilidade entre lotes de hardware. No primeiro boot, o serviço `ai35g-extract-fw.service` roda `scripts/ai35g-extract-fw.sh`, lê as partições `mmcblk0p25`, `mmcblk0p23` e `mmcblk0p24` em modo somente leitura e grava os três arquivos em `/lib/firmware/`. O `pm_sys` do Cortex-M4 segue a mesma regra: `ai35g-pmsys-load.py` lê os primeiros bytes da partição `pm_sys` (`mmcblk0p31`) antes do rodapé `AVB0` direto para a IRAM em `0x50800000`. Detalhes em [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md).
 
 ## Estrutura do repositório
 
-- `patches/`: 25 commits `git format-patch` aplicáveis sobre Linux 7.4.0 (inclui o decoder H.264 V4L2 `ai35g_vsp` no `0024` e as otimizações inspiradas no DW99 no `0025`).
+- `patches/`: 27 commits `git format-patch` aplicáveis sobre Linux 7.4.0 (inclui o decoder H.264 V4L2 `ai35g_vsp` no `0024`, otimizações do DW99 no `0025`, Energy Model/guardas de thermal no `0026` e deep sleep/gating de `PD_MM_TOP`/correção Wi-Fi no `0027`).
 - `scripts/`: `force-twrp.sh` (grava `boot-recovery` em `misc`/`mmcblk0p4` via `adb` ou gera `misc-recovery.bin` para `spd_dump`), `ai35g-extract-fw.sh`, `make-release-manifest.py`, `pack_k74.py`, `shim.S`, `rootfs-init.sh`, `wd.c`, `ai35g-usb-adb.sh` e `ai35g-sprddtb.rs`.
 - `rust/daemons/`: `ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`, `ai35g-bootimg` e `ai35g-sprddtb`.
 - `rust/tools/`: utilitários de teste (`vtouch`, `evread`, `touchdump`).
