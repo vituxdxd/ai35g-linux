@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicU8, Ordering},
-    Arc,
+    Arc, Condvar, Mutex,
 };
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -23,6 +23,7 @@ const VIBRATOR_ENABLE: &str = "/sys/class/timed_output/vibrator/enable";
 const CPUFREQ_MAX: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq";
 const CPUFREQ_MIN: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq";
 const CPUFREQ_GOV: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor";
+const CERES_DCONF_DIR: &str = "/home/ceres/.config/dconf";
 const CERES_DCONF_DB: &str = "/home/ceres/.config/dconf/user";
 
 // Display states reported by MCE display_status_ind
@@ -124,11 +125,28 @@ const UI_END_FF_UPLOAD: u64 = 0x406855c9;
 const UI_BEGIN_FF_ERASE: u64 = 0xc00c55ca;
 const UI_END_FF_ERASE: u64 = 0x400c55cb;
 
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+const IN_CLOEXEC: i32 = 0x80000;
+const IN_CLOSE_WRITE: u32 = 0x0000_0008;
+const IN_MOVED_TO: u32 = 0x0000_0080;
+const IN_CREATE: u32 = 0x0000_0100;
+const POLLIN: i16 = 0x0001;
+
 extern "C" {
     fn ioctl(fd: i32, request: u64, ...) -> i32;
     fn time(tloc: *mut i64) -> i64;
     fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
     fn tzset();
+    fn inotify_init1(flags: i32) -> i32;
+    fn inotify_add_watch(fd: i32, pathname: *const u8, mask: u32) -> i32;
+    fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
 }
 
 fn write_sysfs(path: &str, val: &str) {
@@ -141,7 +159,7 @@ fn read_trim(path: &str) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
-fn local_minutes_since_midnight() -> u32 {
+fn local_time_parts() -> (u32, u32) {
     unsafe {
         tzset();
         let now = time(std::ptr::null_mut());
@@ -149,10 +167,27 @@ fn local_minutes_since_midnight() -> u32 {
         if !localtime_r(&now, &mut tm).is_null() {
             let h = tm.tm_hour.clamp(0, 23) as u32;
             let m = tm.tm_min.clamp(0, 59) as u32;
-            return h * 60 + m;
+            let s = tm.tm_sec.clamp(0, 59) as u32;
+            return (h * 60 + m, h * 3600 + m * 60 + s);
         }
     }
-    0
+    (0, 0)
+}
+
+fn secs_until_schedule_boundary(now_sec: u32, start_min: u32, end_min: u32) -> i32 {
+    if start_min == end_min {
+        return -1;
+    }
+    let delta = |target_min: u32| -> u32 {
+        let target_sec = (target_min % 1440) * 60;
+        if target_sec > now_sec {
+            target_sec - now_sec
+        } else {
+            86_400 - now_sec + target_sec
+        }
+    };
+    let next_sec = delta(start_min).min(delta(end_min)).clamp(1, 300);
+    (next_sec * 1000) as i32
 }
 
 fn parse_hhmm(raw: &str, default_min: u32) -> u32 {
@@ -256,16 +291,34 @@ fn spawn_aod_schedule_watcher() {
         // Wait briefly at boot for MCE and dconf to settle
         thread::sleep(Duration::from_secs(3));
 
-        let mut last_mtime: Option<SystemTime> = None;
+        let mut last_mtime: Option<SystemTime> = fs::metadata(CERES_DCONF_DB)
+            .ok()
+            .and_then(|m| m.modified().ok());
         let mut cfg = read_aod_config_from_dconf();
         let mut last_applied_lpm: Option<bool> = None;
-        let mut last_eval = Instant::now() - Duration::from_secs(60);
+
+        let inotify_fd = unsafe { inotify_init1(IN_CLOEXEC) };
+        let mut watch_added = false;
+        let dir_cstr = format!("{}\0", CERES_DCONF_DIR);
+        let mut ev_buf = [0u8; 4096];
 
         loop {
+            if inotify_fd >= 0 && !watch_added && Path::new(CERES_DCONF_DIR).exists() {
+                let wd = unsafe {
+                    inotify_add_watch(
+                        inotify_fd,
+                        dir_cstr.as_ptr(),
+                        IN_MOVED_TO | IN_CLOSE_WRITE | IN_CREATE,
+                    )
+                };
+                if wd >= 0 {
+                    watch_added = true;
+                }
+            }
+
             let cur_mtime = fs::metadata(CERES_DCONF_DB)
                 .ok()
                 .and_then(|m| m.modified().ok());
-            let mut changed = false;
             if cur_mtime != last_mtime {
                 last_mtime = cur_mtime;
                 let new_cfg = read_aod_config_from_dconf();
@@ -280,30 +333,98 @@ fn spawn_aod_schedule_watcher() {
                         new_cfg.end_min % 60
                     );
                     cfg = new_cfg;
-                    changed = true;
                 }
             }
 
-            if changed || last_eval.elapsed() >= Duration::from_secs(15) {
-                last_eval = Instant::now();
-                let now_min = local_minutes_since_midnight();
-                let want_lpm = cfg.aod_enabled
-                    && (!cfg.sched_enabled
-                        || is_in_schedule_window(now_min, cfg.start_min, cfg.end_min));
-                if last_applied_lpm != Some(want_lpm) {
-                    apply_mce_lpm(want_lpm);
-                    last_applied_lpm = Some(want_lpm);
-                }
+            let (now_min, now_sec) = local_time_parts();
+            let want_lpm = cfg.aod_enabled
+                && (!cfg.sched_enabled
+                    || is_in_schedule_window(now_min, cfg.start_min, cfg.end_min));
+            if last_applied_lpm != Some(want_lpm) {
+                apply_mce_lpm(want_lpm);
+                last_applied_lpm = Some(want_lpm);
             }
 
-            // Lightweight metadata stat every 500ms (zero fork unless dconf file changed)
-            thread::sleep(Duration::from_millis(500));
+            let timeout_ms = if cfg.aod_enabled && cfg.sched_enabled {
+                secs_until_schedule_boundary(now_sec, cfg.start_min, cfg.end_min)
+            } else {
+                -1
+            };
+
+            if inotify_fd >= 0 && watch_added {
+                let mut pfd = PollFd {
+                    fd: inotify_fd,
+                    events: POLLIN,
+                    revents: 0,
+                };
+                let rc = unsafe { poll(&mut pfd as *mut PollFd, 1, timeout_ms) };
+                if rc > 0 && (pfd.revents & POLLIN) != 0 {
+                    let _ = unsafe {
+                        read(
+                            inotify_fd,
+                            ev_buf.as_mut_ptr() as *mut std::ffi::c_void,
+                            ev_buf.len(),
+                        )
+                    };
+                    // Brief debounce for atomic dconf rename + sync
+                    thread::sleep(Duration::from_millis(100));
+                }
+            } else {
+                // Fallback only until /home/ceres/.config/dconf exists
+                let sleep_ms = if timeout_ms > 0 {
+                    (timeout_ms as u64).min(5_000)
+                } else {
+                    5_000
+                };
+                thread::sleep(Duration::from_millis(sleep_ms));
+            }
         }
     });
 }
 
-fn spawn_mce_display_monitor(disp_state: Arc<AtomicU8>) {
+fn query_mce_display_state() -> u8 {
+    let out = Command::new("/usr/bin/dbus-send")
+        .args([
+            "--system",
+            "--print-reply",
+            "--dest=com.nokia.mce",
+            "/com/nokia/mce/request",
+            "com.nokia.mce.request.get_display_status",
+        ])
+        .output();
+    if let Ok(out) = out {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.contains("string \"on\"") {
+                return DISP_ON;
+            } else if text.contains("string \"dimmed\"") {
+                return DISP_DIM;
+            } else if text.contains("string \"off\"") {
+                return DISP_OFF;
+            }
+        }
+    }
+    DISP_UNKNOWN
+}
+
+fn update_disp_state(disp: &Arc<(Mutex<u8>, Condvar)>, atomic_st: &Arc<AtomicU8>, new_st: u8) {
+    atomic_st.store(new_st, Ordering::SeqCst);
+    let (lock, cvar) = &**disp;
+    if let Ok(mut guard) = lock.lock() {
+        if *guard != new_st {
+            *guard = new_st;
+            cvar.notify_all();
+        }
+    }
+}
+
+fn spawn_mce_display_monitor(disp: Arc<(Mutex<u8>, Condvar)>, atomic_st: Arc<AtomicU8>) {
     thread::spawn(move || loop {
+        let initial = query_mce_display_state();
+        if initial != DISP_UNKNOWN {
+            update_disp_state(&disp, &atomic_st, initial);
+        }
+
         let child = Command::new("/usr/bin/dbus-monitor")
             .args([
                 "--system",
@@ -320,13 +441,13 @@ fn spawn_mce_display_monitor(disp_state: Arc<AtomicU8>) {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
                 if line.contains("string \"on\"") {
-                    disp_state.store(DISP_ON, Ordering::SeqCst);
                     // Lift CPUfreq cap immediately on wake for zero-lag unblank!
                     write_sysfs(CPUFREQ_MAX, "1300000");
+                    update_disp_state(&disp, &atomic_st, DISP_ON);
                 } else if line.contains("string \"dimmed\"") {
-                    disp_state.store(DISP_DIM, Ordering::SeqCst);
+                    update_disp_state(&disp, &atomic_st, DISP_DIM);
                 } else if line.contains("string \"off\"") {
-                    disp_state.store(DISP_OFF, Ordering::SeqCst);
+                    update_disp_state(&disp, &atomic_st, DISP_OFF);
                 }
             }
         }
@@ -556,7 +677,8 @@ fn main() {
     write_sysfs("/proc/sys/vm/dirty_expire_centisecs", "3000");
 
     let disp_state = Arc::new(AtomicU8::new(DISP_UNKNOWN));
-    spawn_mce_display_monitor(Arc::clone(&disp_state));
+    let disp_wait = Arc::new((Mutex::new(DISP_UNKNOWN), Condvar::new()));
+    spawn_mce_display_monitor(Arc::clone(&disp_wait), Arc::clone(&disp_state));
     spawn_aod_schedule_watcher();
 
     let mut capped = false;
@@ -564,18 +686,19 @@ fn main() {
 
     tune_power_profile(true);
 
+    let (lock, cvar) = &*disp_wait;
+    let mut guard = lock.lock().unwrap();
     loop {
-        let st = disp_state.load(Ordering::SeqCst);
-        let br: u32 = read_trim(BACKLIGHT_BRIGHTNESS)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1);
-
-        // Screen is considered active if MCE reports ON, or state is unknown and brightness > 25
+        let st = *guard;
         let active = match st {
-            DISP_ON => true,
+            DISP_ON | DISP_DIM => true,
             DISP_OFF => false,
-            DISP_DIM => true, // keep full clock while dimming/transitioning to AOD!
-            _ => br > 25,
+            _ => {
+                let br: u32 = read_trim(BACKLIGHT_BRIGHTNESS)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1);
+                br > 25
+            }
         };
 
         if active {
@@ -584,15 +707,31 @@ fn main() {
                 tune_power_profile(true);
                 capped = false;
             }
-            thread::sleep(Duration::from_millis(500));
+            // Event-driven sleep: 0 wakeups until MCE display_status_ind changes
+            guard = if st == DISP_UNKNOWN {
+                cvar.wait_timeout(guard, Duration::from_secs(3)).unwrap().0
+            } else {
+                cvar.wait(guard).unwrap()
+            };
         } else {
             // Wait 1.5s after entering OFF/AOD so QML fade/burn-in shift finishes at full speed
             let started = *off_since.get_or_insert_with(Instant::now);
-            if !capped && started.elapsed() >= Duration::from_millis(1500) {
-                tune_power_profile(false);
-                capped = true;
+            let grace = Duration::from_millis(1500);
+            let elapsed = started.elapsed();
+            if !capped && elapsed < grace {
+                guard = cvar.wait_timeout(guard, grace - elapsed).unwrap().0;
+            } else {
+                if !capped {
+                    tune_power_profile(false);
+                    capped = true;
+                }
+                // Event-driven sleep: 0 wakeups while screen is OFF/AOD
+                guard = if st == DISP_UNKNOWN {
+                    cvar.wait_timeout(guard, Duration::from_secs(5)).unwrap().0
+                } else {
+                    cvar.wait(guard).unwrap()
+                };
             }
-            thread::sleep(Duration::from_millis(if capped { 1000 } else { 300 }));
         }
     }
 }

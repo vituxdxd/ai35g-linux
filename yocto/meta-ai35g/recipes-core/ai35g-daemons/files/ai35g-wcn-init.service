@@ -10,6 +10,7 @@ ConditionPathExists=/lib/firmware/wcnmodem.bin
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh -c "echo 1 > /sys/bus/platform/devices/88000000.wcn/power_state"
+ExecStartPost=-/usr/bin/ai35g-pmsys-load.py --wcn-quiet
 ExecStop=/bin/sh -c "echo 0 > /sys/bus/platform/devices/88000000.wcn/power_state"
 
 [Install]

@@ -22,6 +22,8 @@ do_install:append:ai35g() {
 /system/osso/dsm/display/use_low_power_mode=true
 /system/osso/dsm/display/max_display_brightness_levels=100
 /system/osso/dsm/display/wrist_sensor_available=0
+/system/osso/dsm/display/inhibit_blank_mode=0
+/system/osso/dsm/locks/tklock_blank_disable=0
 /system/osso/dsm/proximity/ps_enabled=false
 EOF2
     install -d ${D}${sysconfdir}/systemd/system/mce.service.d
