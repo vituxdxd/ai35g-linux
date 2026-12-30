@@ -35,7 +35,6 @@ O kernel rodando hoje no relógio é o `v136 #13`, construído com os 28 patches
 Nem tudo está fechado. Se você for instalar agora, conte com os pontos abaixo:
 
 - `pub_deep` em ciclos seguidos e wake precoce: no `v136`, os dois ciclos seguidos entraram em `ap_deep=+1` (`ap_deep=2`), mas o ciclo 2 acordou em 2 s (pedido era 8 s) com `pub_deep=+0`. Falta investigar qual evento acordou cedo e medir o consumo fora do cabo USB em `deep` para saber a autonomia real com tela apagada.
-- Confirmar visualmente se `sleep_on_zero=false` mantém o AMOLED totalmente apagado no uso diário com o cabo plugado (quando `musb` impede o `mem=deep`, a tela usa `0x51=0x00` com pixels pretos; quando entra em `mem=deep`, o `sprd_drm_suspend` envia `0x28`/`0x10`).
 - Fix de satélite GPS ao ar livre (`$GPGGA`/`$GNRMC`): dentro de casa já chegam dados RF, mas não testei a céu aberto.
 - Contagem de passos caminhando (`SC7A22`) e calibração hard-iron da bússola (`AF6837`).
 - Sensor cardíaco/PPG e sensor de brilho automático: não responderam no I2C mesmo com `vddsim2` ligado. A imagem de fábrica também marca `jx.heartrate=false`.

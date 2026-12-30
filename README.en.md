@@ -33,7 +33,6 @@ The watch currently runs kernel `v136 #13`, built from the 28 patches in this re
 ## What still needs testing or fixing
 
 - `pub_deep` across consecutive cycles and early wake: on `v136`, both consecutive cycles hit `ap_deep=+1` (`ap_deep=2`), while cycle 2 woke after 2 s (instead of 8 s) with `pub_deep=+0`. Unplugged current draw in `deep` still needs measurement to quantify real screen-off battery life.
-- Visually confirm `sleep_on_zero=false` keeps the AMOLED completely dark while plugged into USB (when `musb` blocks `mem=deep`, pixels stay black with `0x51=0x00`; during actual `mem=deep`, `sprd_drm_suspend` sends `0x28`/`0x10`).
 - Outdoor GPS satellite fix (`$GPGGA`/`$GNRMC`): RF telemetry works indoors, but open-sky testing has not been run yet.
 - Walking step counts (`SC7A22`) and hard-iron magnetometer calibration (`AF6837`).
 - Heart-rate/PPG and ambient light sensors: neither responded on I2C even with `vddsim2` enabled. The stock Android image also sets `jx.heartrate=false`.
