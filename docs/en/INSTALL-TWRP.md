@@ -2,7 +2,7 @@
 
 # Installing with TWRP
 
-This guide assumes your Microwear ULTRA Ai 3 5G (`SC9832E/SL8541E`) already has TWRP installed and working `adb` access. Installation replaces only the `boot` partition (`p32`) and places `asteroidos.ext4` inside `userdata` (`p38`). Keep the backup from Step 3 and you can return to stock Android anytime.
+This guide assumes your Microwear ULTRA Ai 3 5G (`SC9832E/SL8541E`) already has TWRP installed and working `adb` access. For Windows PowerShell, use [INSTALL-WINDOWS.md](INSTALL-WINDOWS.md). Installation replaces only the `boot` partition (`p32`) and places `asteroidos.ext4` inside `userdata` (`p38`). Keep the backup from Step 3 and you can return to stock Android anytime.
 
 ## Prerequisites
 

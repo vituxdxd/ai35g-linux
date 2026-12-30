@@ -6,7 +6,7 @@ Este repositório reúne o port do Linux 7.4.0 mainline e do AsteroidOS 2.2-nigh
 
 Mantenedor: [@vituxdxd](https://github.com/vituxdxd)
 
-Se você já tem o TWRP no relógio e quer ir direto para a instalação, abra [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md). Para ver cada mudança feita sobre o Linux 7.4.0 oficial, veja [docs/KERNEL-CHANGES.md](docs/KERNEL-CHANGES.md).
+Se você já tem o TWRP no relógio e quer ir direto para a instalação, abra [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md) (ou [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md) no Windows com PowerShell). Para ver cada mudança feita sobre o Linux 7.4.0 oficial, veja [docs/KERNEL-CHANGES.md](docs/KERNEL-CHANGES.md).
 
 ## Estado atual
 
@@ -56,7 +56,8 @@ Nenhum desses três está pronto neste repositório ainda. Conforme saírem prot
 ## Documentação
 
 Português (BR):
-- [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md): passo a passo de instalação pelo TWRP, backup e volta para o Android.
+- [docs/INSTALL-TWRP.md](docs/INSTALL-TWRP.md): passo a passo de instalação pelo TWRP (Linux/macOS), backup e volta para o Android.
+- [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md): mesmo passo a passo adaptado para Windows com PowerShell (`winget`, `Get-FileHash`, `adb pull` seguro e corte do `pm_sys` em PowerShell).
 - [docs/KERNEL-CHANGES.md](docs/KERNEL-CHANGES.md): referência completa dos 30 patches sobre o Linux 7.4.0 mainline, drivers criados, tuning do DW99, deep sleep e correções de DPU/GPU.
 - [docs/upstream-bugs.md](docs/upstream-bugs.md): bugs reais do Linux 7.4.0 encontrados no bring-up e notas para envio upstream.
 - [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md): desenho do canal de atualizações via GitHub Releases e assinatura Ed25519.
@@ -65,6 +66,7 @@ Português (BR):
 English:
 - [README.en.md](README.en.md)
 - [docs/en/INSTALL-TWRP.md](docs/en/INSTALL-TWRP.md)
+- [docs/en/INSTALL-WINDOWS.md](docs/en/INSTALL-WINDOWS.md)
 - [docs/en/KERNEL-CHANGES.md](docs/en/KERNEL-CHANGES.md)
 - [docs/en/UPSTREAM-BUGS.md](docs/en/UPSTREAM-BUGS.md)
 - [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md)

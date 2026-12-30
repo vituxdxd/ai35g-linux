@@ -6,7 +6,7 @@ This repository hosts the mainline Linux 7.4.0 and AsteroidOS 2.2-nightly (`wryn
 
 Maintainer: [@vituxdxd](https://github.com/vituxdxd)
 
-If TWRP is already installed and you want to flash right away, head to [docs/en/INSTALL-TWRP.md](docs/en/INSTALL-TWRP.md). For a full reference of every change made on top of mainline Linux 7.4.0, see [docs/en/KERNEL-CHANGES.md](docs/en/KERNEL-CHANGES.md).
+If TWRP is already installed and you want to flash right away, head to [docs/en/INSTALL-TWRP.md](docs/en/INSTALL-TWRP.md) (or [docs/en/INSTALL-WINDOWS.md](docs/en/INSTALL-WINDOWS.md) on Windows PowerShell). For a full reference of every change made on top of mainline Linux 7.4.0, see [docs/en/KERNEL-CHANGES.md](docs/en/KERNEL-CHANGES.md).
 
 ## Current status
 
@@ -54,7 +54,8 @@ None of these three ship in this repository yet; prototypes will be linked or ad
 ## Documentation
 
 English:
-- [docs/en/INSTALL-TWRP.md](docs/en/INSTALL-TWRP.md): step-by-step TWRP installation, backup, and rollback to Android.
+- [docs/en/INSTALL-TWRP.md](docs/en/INSTALL-TWRP.md): step-by-step TWRP installation (Linux/macOS), backup, and rollback to Android.
+- [docs/en/INSTALL-WINDOWS.md](docs/en/INSTALL-WINDOWS.md): Windows PowerShell guide (`winget`, `Get-FileHash`, safe `adb pull`, and PowerShell `pm_sys` trim).
 - [docs/en/KERNEL-CHANGES.md](docs/en/KERNEL-CHANGES.md): complete breakdown of all 30 patches on top of mainline Linux 7.4.0, new drivers, DW99 tuning, deep sleep, and DPU/GPU fixes.
 - [docs/en/UPSTREAM-BUGS.md](docs/en/UPSTREAM-BUGS.md): mainline Linux 7.4.0 bugs discovered during bring-up and notes for upstream submission.
 - [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md): GitHub Releases update channel design with Ed25519 signatures.

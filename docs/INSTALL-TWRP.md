@@ -2,7 +2,7 @@ Português (BR) | [English](en/INSTALL-TWRP.md)
 
 # Instalação pelo TWRP
 
-Este tutorial parte do ponto em que o seu Microwear ULTRA Ai 3 5G (`SC9832E/SL8541E`) já está com o TWRP instalado e o `adb` funcionando no computador. A instalação troca apenas a partição `boot` (`p32`) e coloca a imagem do sistema (`asteroidos.ext4`) dentro de `userdata` (`p38`). Se você guardar o backup antes, dá para voltar ao Android original quando quiser.
+Este tutorial parte do ponto em que o seu Microwear ULTRA Ai 3 5G (`SC9832E/SL8541E`) já está com o TWRP instalado e o `adb` funcionando no computador. Para Windows com PowerShell, use [INSTALL-WINDOWS.md](INSTALL-WINDOWS.md). A instalação troca apenas a partição `boot` (`p32`) e coloca a imagem do sistema (`asteroidos.ext4`) dentro de `userdata` (`p38`). Se você guardar o backup antes, dá para voltar ao Android original quando quiser.
 
 ## O que você precisa
 
