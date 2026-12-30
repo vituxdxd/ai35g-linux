@@ -1,6 +1,8 @@
+Português (BR) | [English](en/UPSTREAM-BUGS.md)
+
 # Bugs e ajustes encontrados no Linux 7.4.0
 
-Durante o port do Microwear ULTRA Ai 3 5G (UNISOC SL8541E/SC9832E, *sharkle*) para o Linux 7.4.0 mainline, apareceram alguns bugs reais do kernel e particularidades do hardware que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (27 commits sobre a base `c912c0c963de`, licença GPL-2.0).
+Durante o port do Microwear ULTRA Ai 3 5G (`UNISOC SL8541E/SC9832E`, *sharkle*) para o Linux 7.4.0 mainline, apareceram bugs reais do kernel e peculiaridades de silício que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (27 arquivos sobre a base `c912c0c963de`, licença GPL-2.0). Para a tabela patch a patch, veja [KERNEL-CHANGES.md](KERNEL-CHANGES.md).
 
 ## Bugs do Linux 7.4.0 corrigidos no bring-up
 
@@ -17,15 +19,15 @@ Esses oito itens estão em `patches/0001-ai35g-mainline-Linux-7.4.0-bring-up-for
 
 ## GPU Mali-T820 (Panfrost e Mesa)
 
-No SC9832E, o Mali-T820 precisou de `HW_ISSUE_10649` em `hw_issues_t820` para ligar `JS_CONFIG_START_MMU` (patch `0003`). O AFBC em jobs multi-tile falha com `DATA_INVALID_FAULT`; em userspace o workaround é `PAN_MESA_DEBUG=noafbc`.
+No SC9832E, a Mali-T820 precisou de `HW_ISSUE_10649` em `hw_issues_t820` para ligar `JS_CONFIG_START_MMU` (patch `0003`). O AFBC em jobs multi-tile falha com `DATA_INVALID_FAULT`; em userspace o contorno é `PAN_MESA_DEBUG=noafbc`.
 
 ## USB MUSB (`sprd_musbhsdma`)
 
-Durante o uso do ADB sobre FunctionFS, um canal DMA do MUSB podia escrever um cabeçalho em memória já liberada, gerando Oops no `adbd` dentro de `memcg_charge_kernel_stack`. O patch `0010` para o canal DMA de forma síncrona antes de completar e liberar o request. O patch `0017` também adiciona callbacks de PM ao `musb_sprd`, e o `0018` ajusta o wakeup.
+Durante o uso do ADB sobre FunctionFS, um canal DMA do MUSB podia escrever um cabeçalho em memória já liberada, gerando Oops no `adbd` dentro de `memcg_charge_kernel_stack`. O patch `0010` para o canal DMA de forma síncrona antes de completar e liberar o request. O patch `0017` adiciona callbacks de PM ao `musb_sprd`, e o `0018` ajusta o wakeup.
 
 ## Drivers adicionados para o aparelho
 
-Fora as correções acima, a série em `patches/` traz o que faltava para o aparelho funcionar sem `libhybris` nem módulos vendor:
+Fora as correções acima, a série em `patches/` traz o que faltava para rodar sem `libhybris` nem módulos vendor:
 
 - Painel Chipone CO5300 em modo comando, com idle-mode AOD (`DCS 0x39/0x38`) e gating dinâmico de TE (`0002`, `0011`, `0018`).
 - Touch Hynitron CST3xx/CST9217 com filtro para frames I2C malformados, botão Power por PMIC EIC e coroa rotativa (`0004`, `0005`, `0008`).
@@ -51,4 +53,4 @@ No `v125`, regravar `power_allocator` em `/sys/class/thermal/thermal_zone1/polic
 
 ## Para envio upstream
 
-Os itens 1 a 8 e as guardas de `tz->governor` em `thermal_core.c`/`thermal_sysfs.c` (`0026`) são pequenos e podem virar séries separadas por subsistema (`mfd`, `pinctrl`, `gpio`, `drm/sprd`, `thermal`). O patch `0001` mistura correções e bring-up de placa/DTS/painel, então para enviar ao kernel oficial vale fatiar em commits menores.
+Os itens 1 a 8 e as guardas de `tz->governor` em `thermal_core.c`/`thermal_sysfs.c` (`0026`) são pequenos e podem virar séries separadas por subsistema (`mfd`, `pinctrl`, `gpio`, `drm/sprd`, `thermal`). O patch `0001` mistura correções e bring-up de placa/DTS/painel, então antes de enviar às listas oficiais vale fatiá-lo em commits menores.
