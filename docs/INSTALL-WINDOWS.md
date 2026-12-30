@@ -24,6 +24,13 @@ adb version
 zstd --version
 ```
 
+Se você não tiver o `winget` ou o `zstd` não aparecer no `PATH`, existem duas opções simples para descompactar `.zst`:
+
+- **7-Zip (mais prático, interface gráfica):** instale a versão 24.01 ou mais nova em [7-zip.org](https://www.7-zip.org/) (ou com `winget install --id 7zip.7zip --exact --source winget`). O 7-Zip extrai arquivos `.zst` direto pelo clique direito (`7-Zip > Extrair aqui`).
+- **Binário avulso do `zstd`:** baixe o `zstd-vX.Y.Z-win64.zip` em [github.com/facebook/zstd/releases](https://github.com/facebook/zstd/releases), extraia o `zstd.exe` dentro de `C:\ai35g` e rode `.\zstd.exe -d` em vez de `zstd -d`.
+
+Se também faltar o `adb` (sem `winget`), baixe o [Android SDK Platform-Tools para Windows](https://developer.android.com/tools/releases/platform-tools), extraia a pasta e use `.\adb.exe` dentro dela (ou adicione ao `PATH`).
+
 Se o Windows não reconhecer o relógio no `adb devices`, instale o driver USB Android (Google USB Driver) ou o driver Spreadtrum/UNISOC e troque de porta/cabo USB. No Gerenciador de Dispositivos, o aparelho não pode ficar com triângulo amarelo.
 
 Baixe estes três arquivos da aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (versão `v2026.12.29-k7.4-v138`) e coloque todos em uma pasta simples, por exemplo `C:\ai35g`:
@@ -63,6 +70,10 @@ Se tudo imprimir `OK`, descompacte as duas imagens:
 zstd -d .\asteroid-boot.img.zst
 zstd -d .\asteroidos.ext4.zst
 ```
+
+Sem `zstd` no `PATH`:
+- Com o `zstd.exe` copiado para `C:\ai35g`: rode `.\zstd.exe -d .\asteroid-boot.img.zst` e `.\zstd.exe -d .\asteroidos.ext4.zst`.
+- Com o **7-Zip 24.01+**: clique com o botão direito em cada arquivo `.zst`, escolha `7-Zip > Extrair aqui` e confira se ficaram `asteroid-boot.img` (35 MiB) e `asteroidos.ext4` (1,25 GiB) na pasta.
 
 Se algum hash falhar, pare e baixe o arquivo novamente antes de gravar qualquer coisa.
 

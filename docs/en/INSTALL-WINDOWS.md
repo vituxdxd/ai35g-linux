@@ -24,6 +24,13 @@ adb version
 zstd --version
 ```
 
+If you do not have `winget` or `zstd` is not on your `PATH`, use one of these alternatives to extract `.zst` files:
+
+- **7-Zip (GUI, simplest):** install version 24.01 or newer from [7-zip.org](https://www.7-zip.org/) (or `winget install --id 7zip.7zip --exact --source winget`). Right-click each `.zst` file and choose `7-Zip > Extract Here`.
+- **Standalone `zstd.exe`:** download `zstd-vX.Y.Z-win64.zip` from [github.com/facebook/zstd/releases](https://github.com/facebook/zstd/releases), copy `zstd.exe` into `C:\ai35g`, and run `.\zstd.exe -d` instead of `zstd -d`.
+
+If `adb` is also missing (no `winget`), download [Android SDK Platform-Tools for Windows](https://developer.android.com/tools/releases/platform-tools), extract it, and run `.\adb.exe` from that folder (or add it to `PATH`).
+
 If `adb devices` does not list the watch, install the Google USB Driver or the Spreadtrum/UNISOC USB driver and verify there is no warning icon in Device Manager.
 
 Download these three files from [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (`v2026.12.29-k7.4-v138`) into a simple folder such as `C:\ai35g`:
@@ -63,6 +70,10 @@ Once everything prints `OK`, decompress both images:
 zstd -d .\asteroid-boot.img.zst
 zstd -d .\asteroidos.ext4.zst
 ```
+
+Without `zstd` on `PATH`:
+- With `zstd.exe` placed in `C:\ai35g`: run `.\zstd.exe -d .\asteroid-boot.img.zst` and `.\zstd.exe -d .\asteroidos.ext4.zst`.
+- With **7-Zip 24.01+**: right-click each `.zst` archive, choose `7-Zip > Extract Here`, and confirm `asteroid-boot.img` (35 MiB) and `asteroidos.ext4` (1.25 GiB) are in the folder.
 
 Stop and re-download if any hash fails.
 
