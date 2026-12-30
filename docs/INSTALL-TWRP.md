@@ -20,7 +20,7 @@ Não siga este guia em outro modelo de smartwatch ou revisão de placa sem confe
 
 Wi-Fi, Bluetooth, GPS e o co-processador Cortex-M4 de energia usam binários proprietários da UNISOC (`wcnmodem.bin`, `gpsgl.bin`, `gpsbd.bin` e `pm_sys`). Eles ficam fora do git e das Releases por dois motivos práticos: direito autoral do fabricante e compatibilidade entre lotes de hardware com calibrações distintas.
 
-Você não precisa extrair nada à mão. Tudo é lido direto do próprio relógio:
+Você não precisa extrair nada à mão na instalação padrão. Tudo é lido direto do próprio relógio:
 
 - No primeiro boot, `ai35g-extract-fw.service` roda `scripts/ai35g-extract-fw.sh`, lê em modo somente leitura três partições da eMMC e grava os arquivos em `/lib/firmware/`:
   - `/dev/mmcblk0p25` gera `wcnmodem.bin` (1504 KiB)
@@ -28,7 +28,7 @@ Você não precisa extrair nada à mão. Tudo é lido direto do próprio relógi
   - `/dev/mmcblk0p24` gera `gpsbd.bin` (600 KiB)
 - Em todo boot, `ai35g-pmsys-load.service` roda `ai35g-pmsys-load.py` (após `ai35g-wcn-init.service`), lê o firmware `pm_sys` direto de `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) antes do rodapé `AVB0` e carrega na IRAM do Cortex-M4 (`0x50800000`). O serviço habilita `AON_EB1 BIT(22)` e `AON_EB2 BIT(14)` (validado em boot a frio) e só troca `/sys/power/mem_sleep` para `deep` depois que o CM4 responde pronto (`cm4_sts & 2` e `sp_dslp_ena & 1`).
 
-O `ai35g-extract-fw.sh` não altera as partições originais e pula qualquer arquivo que já exista em `/lib/firmware/`.
+O `ai35g-extract-fw.sh` não altera as partições originais e pula qualquer arquivo que já exista em `/lib/firmware/`. Se quiser fazer esse processo manualmente (backup ou imagem própria), veja a seção [Extração e instalação manual dos firmwares (opcional)](#extração-e-instalação-manual-dos-firmwares-opcional) mais abaixo.
 
 ## Passo 1: conferir e descompactar os arquivos
 
@@ -152,6 +152,112 @@ adb shell 'connmanctl agent on && connmanctl connect <servico_wifi>'
 O agendamento do Always-On Display (AOD) fica em Settings, dentro de Display, e permite restringir o AOD a uma janela de horário (por exemplo, só à noite).
 
 Para vídeo H.264 com decodificação por hardware (VSP V4L2), use `mpv --profile=fast --vo=gpu --gpu-context=wayland --hwdec=v4l2m2m-copy --ao=pulse`. Até 720p roda sem perda de frames.
+
+## Extração e instalação manual dos firmwares (opcional)
+
+Na instalação normal você pode pular esta seção, porque o sistema extrai e carrega tudo sozinho. Ela serve se você quiser guardar uma cópia separada dos quatro binários, montar sua própria imagem `asteroidos.ext4` ou colocar os arquivos manualmente depois de uma falha.
+
+Nunca publique esses arquivos no GitHub nem em fóruns: são binários proprietários da UNISOC.
+
+### 1. Conferir as partições no TWRP (ou no AsteroidOS)
+
+Antes de ler qualquer bloco, confirme que os números batem no seu relógio:
+
+```sh
+adb shell 'grep ^PARTNAME= /sys/class/block/mmcblk0p23/uevent /sys/class/block/mmcblk0p24/uevent /sys/class/block/mmcblk0p25/uevent /sys/class/block/mmcblk0p31/uevent'
+```
+
+O esperado é:
+- `mmcblk0p23`: `gpsgl`
+- `mmcblk0p24`: `gpsbd`
+- `mmcblk0p25`: `wcnmodem`
+- `mmcblk0p31`: `pm_sys`
+
+Se algum nome aparecer trocado, ajuste os comandos abaixo com o número certo.
+
+### 2. Extrair os arquivos para o computador
+
+Com o `adb` conectado (funciona tanto no TWRP quanto no AsteroidOS), crie uma pasta local e puxe cada firmware em modo somente leitura:
+
+```sh
+mkdir -p firmwares-ai35g
+adb shell 'dd if=/dev/mmcblk0p25 bs=1024 count=1504 2>/dev/null' > firmwares-ai35g/wcnmodem.bin
+adb shell 'dd if=/dev/mmcblk0p23 bs=1024 count=600 2>/dev/null'  > firmwares-ai35g/gpsgl.bin
+adb shell 'dd if=/dev/mmcblk0p24 bs=1024 count=600 2>/dev/null'  > firmwares-ai35g/gpsbd.bin
+adb shell 'dd if=/dev/mmcblk0p31 bs=1048576 2>/dev/null'       > firmwares-ai35g/pm_sys.img
+ls -lh firmwares-ai35g/
+```
+
+Os tamanhos finais devem ser `1540096` bytes (`wcnmodem.bin`), `614400` bytes (`gpsgl.bin` e `gpsbd.bin`) e `1048576` bytes (`pm_sys.img`).
+
+O `pm_sys.img` contém a partição inteira com assinatura AVB no final. Para extrair só o firmware do Cortex-M4 (o mesmo corte que o `ai35g-pmsys-load.py` faz antes de copiar para a IRAM em `0x50800000`), rode no computador:
+
+```sh
+python3 - <<'PY'
+import pathlib, struct
+
+raw = pathlib.Path("firmwares-ai35g/pm_sys.img").read_bytes()
+avb_off = raw.find(b"AVB0", 0x4000, 0xEC00)
+assert avb_off > 0, "rodapé AVB0 não encontrado"
+fw = raw[:avb_off]
+sp, reset = struct.unpack_from("<II", fw, 0)
+assert 0x100 <= sp <= 0x10000 and (reset & 1) and reset < avb_off, (hex(sp), hex(reset))
+pathlib.Path("firmwares-ai35g/pm_sys").write_bytes(fw)
+print(f"pm_sys extraído: {len(fw)} bytes (sp={sp:#x}, reset={reset:#x})")
+PY
+```
+
+### 3. Onde colocar cada arquivo
+
+**`wcnmodem.bin`, `gpsgl.bin` e `gpsbd.bin`** vão em `/lib/firmware/` dentro do AsteroidOS, com permissão `0644` e dono `root:root`.
+
+Opção A, com o AsteroidOS já iniciado (caminho mais simples):
+
+```sh
+adb push firmwares-ai35g/wcnmodem.bin /tmp/wcnmodem.bin
+adb push firmwares-ai35g/gpsgl.bin /tmp/gpsgl.bin
+adb push firmwares-ai35g/gpsbd.bin /tmp/gpsbd.bin
+adb shell 'mkdir -p /lib/firmware && cp /tmp/wcnmodem.bin /tmp/gpsgl.bin /tmp/gpsbd.bin /lib/firmware/ && chmod 0644 /lib/firmware/wcnmodem.bin /lib/firmware/gpsgl.bin /lib/firmware/gpsbd.bin && chown root:root /lib/firmware/wcnmodem.bin /lib/firmware/gpsgl.bin /lib/firmware/gpsbd.bin && rm -f /tmp/wcnmodem.bin /tmp/gpsgl.bin /tmp/gpsbd.bin && sync'
+adb shell 'systemctl restart ai35g-wcn-init.service'
+```
+
+Opção B, pelo TWRP (antes de iniciar o AsteroidOS ou ao preparar a imagem):
+
+```sh
+adb push firmwares-ai35g/wcnmodem.bin /tmp/wcnmodem.bin
+adb push firmwares-ai35g/gpsgl.bin /tmp/gpsgl.bin
+adb push firmwares-ai35g/gpsbd.bin /tmp/gpsbd.bin
+adb shell '
+mknod /dev/block/loop0 b 7 0 2>/dev/null || true
+losetup /dev/block/loop0 /sdcard/media/0/asteroidos.ext4
+mkdir -p /tmp/ast
+mount -o rw /dev/block/loop0 /tmp/ast
+mkdir -p /tmp/ast/lib/firmware
+cp /tmp/wcnmodem.bin /tmp/gpsgl.bin /tmp/gpsbd.bin /tmp/ast/lib/firmware/
+chmod 0644 /tmp/ast/lib/firmware/wcnmodem.bin /tmp/ast/lib/firmware/gpsgl.bin /tmp/ast/lib/firmware/gpsbd.bin
+chown 0:0 /tmp/ast/lib/firmware/wcnmodem.bin /tmp/ast/lib/firmware/gpsgl.bin /tmp/ast/lib/firmware/gpsbd.bin
+rm -f /tmp/wcnmodem.bin /tmp/gpsgl.bin /tmp/gpsbd.bin
+sync
+umount /tmp/ast
+losetup -d /dev/block/loop0 2>/dev/null || true
+'
+```
+
+Se preferir rodar a extração automática direto no AsteroidOS já ligado, basta executar `sh /usr/bin/ai35g-extract-fw.sh` (ou `systemctl restart ai35g-extract-fw.service`).
+
+**`pm_sys`** não precisa ser copiado para `/lib/firmware/` nem para dentro do `asteroidos.ext4`. O serviço `ai35g-pmsys-load.service` lê o firmware direto da partição `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) em todo boot. Nunca grave o arquivo `pm_sys` cortado de volta na partição `mmcblk0p31`, porque isso remove o rodapé `AVB0` e pode impedir o boot; se precisar restaurar a partição algum dia, use apenas o `pm_sys.img` inteiro de 1 MiB.
+
+### 4. Conferir se deu certo
+
+Com o AsteroidOS ligado:
+
+```sh
+adb shell 'ls -lh /lib/firmware/wcnmodem.bin /lib/firmware/gpsgl.bin /lib/firmware/gpsbd.bin'
+adb shell 'journalctl -u ai35g-extract-fw.service -u ai35g-wcn-init.service -u ai35g-pmsys-load.service --no-pager -n 40'
+adb shell 'cat /sys/power/mem_sleep'
+```
+
+O `mem_sleep` deve mostrar `s2idle [deep]` (com `[deep]` selecionado), e `ls -lh` deve listar os três arquivos em `/lib/firmware/`.
 
 ## Voltar para o Android
 
