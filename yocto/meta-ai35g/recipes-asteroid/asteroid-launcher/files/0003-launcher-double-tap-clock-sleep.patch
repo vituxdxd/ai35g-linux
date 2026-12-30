@@ -1,0 +1,54 @@
+Upstream-Status: Pending
+
+--- a/src/qml/MainScreen.qml
++++ b/src/qml/MainScreen.qml
+@@ -32,6 +32,7 @@
+ import QtQuick
+ import Nemo.Configuration
+ import Nemo.Mce
++import Nemo.DBus
+ import org.nemomobile.lipstick
+ import org.asteroid.settings
+ import org.asteroid.controls
+@@ -134,6 +135,20 @@
+         id: bipLevel
+         key: "/org/asteroidos/settings/burn-in-protection-level"
+         defaultValue: DeviceSpecs.needsBurnInProtection ? 1.0 : 0.0
++    }
++
++    ConfigurationValue {
++        id: doubleTapToSleep
++        key: "/org/asteroidos/settings/double-tap-to-sleep"
++        defaultValue: true
++    }
++
++    DBusInterface {
++        id: mceSleepRequest
++        bus: DBus.SystemBus
++        service: "com.nokia.mce"
++        path: "/com/nokia/mce/request"
++        iface: "com.nokia.mce.request"
+     }
+ 
+     ConfigurationValue {
+@@ -414,6 +429,20 @@
+                 // the unchanged current face costs nothing.
+                 onSourceChanged: if (source != "") watchfacePreviewRenderer.requestPreview(source, Math.round(Dims.w(40)))
+             }
++            Item {
++                anchors.centerIn: parent
++                width: parent.width * 0.72
++                height: parent.height * 0.48
++                visible: doubleTapToSleep.value && !displayAmbient && Lipstick.compositor.homeActive && grid.currentHorizontalPos === 0 && grid.currentVerticalPos === 0
++                TapHandler {
++                    enabled: parent.visible
++                    gesturePolicy: TapHandler.DragThreshold
++                    onDoubleTapped: {
++                        mceSleepRequest.call("req_tklock_mode_change", ["locked"])
++                        mceSleepRequest.call("req_display_state_off", [])
++                    }
++                }
++            }
+         }
+     }
+     Component {

@@ -10,12 +10,12 @@ Se você já tem o TWRP no relógio e quer ir direto para a instalação, abra [
 
 ## Estado atual
 
-O kernel rodando hoje no relógio é o `v138 #15`, construído com os 30 patches deste repositório sobre a base `c912c0c963de`. A imagem `asteroidos.ext4` atual traz `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-tuning.service`, `ai35g-pmsys-load.{py,service}` (com `AT+ARMLOG=0`/`AT+LOGLEVEL=0` para o Marlin2), `ai35g-powerd` orientado a eventos (zero wakeups parado), desligamento automático da tela configurável em Configurações > Tela (liga/desliga e tempo de `15 s` a `5 min`) e `journald` com `SyncIntervalSec=5m`.
+O kernel rodando hoje no relógio é o `v138 #15`, construído com os 30 patches deste repositório sobre a base `c912c0c963de`. A imagem `asteroidos.ext4` atual traz `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-tuning.service`, `ai35g-pmsys-load.{py,service}` (com `AT+ARMLOG=0`/`AT+LOGLEVEL=0` para o Marlin2), `ai35g-powerd` orientado a eventos (zero wakeups parado), desligamento automático, tempo de tela (`15 s` a `5 min`) e toque duplo na área da hora para apagar a tela configuráveis em Configurações > Tela (em PT-BR e EN), além do `journald` com `SyncIntervalSec=5m`.
 
 | Área | Situação |
 |---|---|
 | Boot e kernel | Linux 7.4.0 (`c912c0c963de` + 30 patches), empacotado no formato SPRD DTB com assinatura AVB. O watchdog `/wd` de 120 s é opcional via `/sdcard/.ai35g-test-boot`; em boots normais fica desligado |
-| Display e AOD | AMOLED Chipone CO5300 (412x502 @ 60 Hz, modo comando) com DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), gating dinâmico de TE, desligamento automático configurável em Configurações > Tela (`Auto screen off` / `Apagar tela auto` e `Screen timeout` / `Tempo de tela`: `15 s`, `30 s`, `1 min`, `2 min`, `5 min`) e agenda de horário do AOD no Settings. O patch `0028` adiciona `sprd_drm` suspend/resume, resets `AP_AHB_RST` (`BIT(1)` DPU / `BIT(0)` DSI, iguais ao DW99), `mutex` nas transferências DSI e `sleep_on_zero=false` por padrão. O patch `0029` troca `wake_up_interruptible_all()` por `wake_up_all()` no ISR do DPU, corrigindo a regressão de 6,3 FPS para `60,2 FPS` (`avg=16,60 ms` pós-`mem=deep`) |
+| Display e AOD | AMOLED Chipone CO5300 (412x502 @ 60 Hz, modo comando) com DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), gating dinâmico de TE, controles em Configurações > Tela com tradução PT-BR/EN (`Apagar tela auto` / `Auto screen off`, `Tempo de tela` / `Screen timeout` em `15 s`, `30 s`, `1 min`, `2 min`, `5 min`, `2 toques na hora apaga` / `Double-tap clock off` para apagar e bloquear na watchface, e `Agenda AOD` / `AOD Schedule`). O patch `0028` adiciona `sprd_drm` suspend/resume, resets `AP_AHB_RST` (`BIT(1)` DPU / `BIT(0)` DSI, iguais ao DW99), `mutex` nas transferências DSI e `sleep_on_zero=false` por padrão. O patch `0029` troca `wake_up_interruptible_all()` por `wake_up_all()` no ISR do DPU, corrigindo a regressão de 6,3 FPS para `60,2 FPS` (`avg=16,60 ms` pós-`mem=deep`) |
 | GPU | Mali-T820 com Panfrost (`HW_ISSUE_10649` / `JS_CONFIG_START_MMU`). Usa `PAN_MESA_DEBUG=noafbc` para contornar `DATA_INVALID_FAULT` em jobs multi-tile. O patch `0030` adiciona `sprd_gpu_comp_ops` (`256/307,2/384/512/600 MHz` via `gpll`) e restaura `sprd_sc9832e_gpu_clk_cfg` no `pd_gpu` |
 | Entrada | Touch Hynitron CST3xx/CST9217 (5 pontos, filtro de frame malformado), double-tap wake upstream no MCE, botão Power via PMIC EIC e coroa rotativa (`ai35g-crownd`) |
 | Energia e CPU | Bateria SC2721 FGU com OCV compensado por queda IR e status de carga. DVFS `cpufreq` (`sprd-sc9832e`, `transition_latency=500 us`, Energy Model com `dynamic-power-coefficient = <135>`) desliga o MPLL em 768 MHz. O `sprd-efuse` somente leitura confirmou silício `BIN 4, low_volt=1` (OPPs `4-1-65` validadas). `core-pd` em `100/700/2500 us`, `HZ_100`, `power_allocator` (trips `70/85/110 C`), gating de 8 clocks ociosos, `pd_gpu` e `PD_MM_TOP` desligado no boot até abrir `/dev/video0` |
@@ -81,16 +81,16 @@ O único binário pequeno de rádio no repositório é `ai35g_wcn_cali.bin` (3.9
 
 ## Imagens de release (`v2026.12.30-k7.4-v138`)
 
-A release publicada na aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2026.12.30-k7.4-v138) traz o sistema completo rodando no relógio (`v138 #15` + rootfs AsteroidOS pronto para instalar, sem os firmwares proprietários `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Inclui a correção de standby do Marlin2 (`AT+ARMLOG=0` e `AT+LOGLEVEL=0`), desligamento automático da tela configurável em Configurações > Tela (`15 s` / `30 s` / `1 min` / `2 min` / `5 min`), `ai35g-powerd` orientado a eventos, `journald` com `SyncIntervalSec=5m`, `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-timed.conf`, `ai35g-tuning.service` e `ai35g-pmsys-load.{py,service}`.
+A release publicada na aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2026.12.30-k7.4-v138) traz o sistema completo rodando no relógio (`v138 #15` + rootfs AsteroidOS pronto para instalar, sem os firmwares proprietários `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Inclui a correção de standby do Marlin2 (`AT+ARMLOG=0` e `AT+LOGLEVEL=0`), controles de desligamento automático, tempo de tela (`15 s` / `30 s` / `1 min` / `2 min` / `5 min`) e toque duplo na hora para apagar a tela em Configurações > Tela (em PT-BR e EN), `ai35g-powerd` orientado a eventos, `journald` com `SyncIntervalSec=5m`, `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-timed.conf`, `ai35g-tuning.service` e `ai35g-pmsys-load.{py,service}`.
 
 | Arquivo | Tamanho | SHA-256 |
 |---|---|---|
 | `asteroid-boot.img.zst` | 12.251.181 bytes | `c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6` |
-| `asteroidos.ext4.zst` | 217.152.312 bytes | `aad3047c65625c1833ca3e8ab2db6ad9bbccc974ddc744bdbd455f149598b2e4` |
+| `asteroidos.ext4.zst` | 217.549.533 bytes | `e229dc39761ae4bed446e34d745678c6bd761aa48be1bb177570b5214d62bb5c` |
 
 Hashes das imagens descompactadas:
 - `asteroid-boot.img` (`v138 #15`, 36.700.160 bytes): `0d539aa6f56c1275928a20504c2381c62987f11e9b3d01bf41ddde03cbc93385`
-- `asteroidos.ext4` (1.342.177.280 bytes): `5fc1ca57116fef158921467065853ec6062249bd5b34c643a433c9e9c5667619`
+- `asteroidos.ext4` (1.342.177.280 bytes): `bf9abcea0d0bba34f63cb4a27e9f22e901fcd50f88966911f270fe4210b97962`
 
 ## Estrutura do repositório
 

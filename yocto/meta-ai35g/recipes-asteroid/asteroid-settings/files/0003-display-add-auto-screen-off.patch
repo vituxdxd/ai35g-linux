@@ -2,10 +2,13 @@ Upstream-Status: Pending
 
 --- a/src/qml/DisplayPage.qml
 +++ b/src/qml/DisplayPage.qml
-@@ -86,6 +86,21 @@
+@@ -85,6 +85,29 @@
+         return (h < 10 ? "0" : "") + h + ":00"
      }
  
-     ConfigurationValue {
++    property bool isPt: Qt.locale().name.startsWith("pt")
++
++    ConfigurationValue {
 +        id: autoScreenOff
 +        key: "/org/asteroidos/settings/auto-screen-off"
 +        defaultValue: true
@@ -17,14 +20,19 @@ Upstream-Status: Pending
 +        defaultValue: 15
 +    }
 +
++    ConfigurationValue {
++        id: doubleTapToSleep
++        key: "/org/asteroidos/settings/double-tap-to-sleep"
++        defaultValue: true
++    }
++
 +    property var timeoutLabels: ["15 s", "30 s", "1 min", "2 min", "5 min"]
 +    property var timeoutValues: [15, 30, 60, 120, 300]
 +
-+    ConfigurationValue {
+     ConfigurationValue {
          id: nightstandEnabled
          key: "/desktop/asteroid/nightstand/enabled"
-         defaultValue: true
-@@ -137,6 +152,38 @@
+@@ -137,6 +160,52 @@
                  text: qsTrId("id-automatic-brightness")
                  checked: displaySettings.ambientLightSensorEnabled
                  onCheckedChanged: displaySettings.ambientLightSensorEnabled = checked
@@ -35,7 +43,7 @@ Upstream-Status: Pending
 +            LabeledSwitch {
 +                height: rowHeight
 +                width: parent.width
-+                text: Qt.locale().name.startsWith("pt") ? "Apagar tela auto" : "Auto screen off"
++                text: isPt ? "Apagar tela auto" : "Auto screen off"
 +                checked: autoScreenOff.value
 +                onCheckedChanged: {
 +                    if (autoScreenOff.value === checked)
@@ -52,7 +60,7 @@ Upstream-Status: Pending
 +                height: rowHeight
 +                width: parent.width
 +                visible: autoScreenOff.value
-+                text: Qt.locale().name.startsWith("pt") ? "Tempo de tela" : "Screen timeout"
++                text: isPt ? "Tempo de tela" : "Screen timeout"
 +                valueArray: timeoutLabels
 +                currentValue: timeoutLabels[timeoutValues.indexOf(Math.round(Number(screenTimeout.value)))] || timeoutLabels[0]
 +                onValueChanged: (value) => {
@@ -60,6 +68,47 @@ Upstream-Status: Pending
 +                    if (v !== undefined && Math.round(Number(screenTimeout.value)) !== v)
 +                        screenTimeout.value = v
 +                }
++            }
++
++            RowSeparator {}
++
++            LabeledSwitch {
++                height: rowHeight
++                width: parent.width
++                text: isPt ? "2 toques na hora apaga" : "Double-tap clock off"
++                checked: doubleTapToSleep.value
++                onCheckedChanged: {
++                    if (doubleTapToSleep.value === checked)
++                        return
++                    doubleTapToSleep.value = checked
++                }
              }
  
              RowSeparator {}
+@@ -195,7 +264,7 @@
+                 height: rowHeight
+                 width: parent.width
+                 visible: alwaysOnDisplay.value
+-                text: qsTr("AOD Schedule")
++                text: isPt ? "Agenda AOD" : "AOD Schedule"
+                 checked: aodScheduleEnabled.value
+                 onCheckedChanged: {
+                     if (aodScheduleEnabled.value === checked)
+@@ -212,7 +281,7 @@
+                 width: parent.width
+                 height: Dims.l(12)
+                 visible: alwaysOnDisplay.value && aodScheduleEnabled.value
+-                text: qsTr("AOD Start")
++                text: isPt ? "Início AOD" : "AOD Start"
+                 font.pixelSize: Dims.l(6)
+                 verticalAlignment: Text.AlignBottom
+                 horizontalAlignment: Text.AlignHCenter
+@@ -244,7 +313,7 @@
+                 width: parent.width
+                 height: Dims.l(12)
+                 visible: alwaysOnDisplay.value && aodScheduleEnabled.value
+-                text: qsTr("AOD End")
++                text: isPt ? "Fim AOD" : "AOD End"
+                 font.pixelSize: Dims.l(6)
+                 verticalAlignment: Text.AlignBottom
+                 horizontalAlignment: Text.AlignHCenter
