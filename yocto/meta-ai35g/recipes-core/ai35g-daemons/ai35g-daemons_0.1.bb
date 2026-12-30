@@ -33,6 +33,7 @@ SRC_URI = " \
     file://connman-main.conf \
     file://ai35g-ntp.conf \
     file://99-ai35g-persistent.conf \
+    file://booster-asteroid-qt6-restart.conf \
 "
 S = "${UNPACKDIR}"
 
@@ -53,6 +54,7 @@ do_compile[noexec] = "1"
 do_install() {
     install -d ${D}${bindir} ${D}${systemd_system_unitdir} \
                ${D}${sysconfdir}/systemd/system/wpa_supplicant.service.d \
+               ${D}${sysconfdir}/systemd/user/booster-asteroid-qt6.service.d \
                ${D}${sysconfdir}/systemd/timesyncd.conf.d \
                ${D}${sysconfdir}/systemd/journald.conf.d \
                ${D}${sysconfdir}/tmpfiles.d \
@@ -80,6 +82,7 @@ do_install() {
     install -m 0644 ${UNPACKDIR}/connman-main.conf ${D}${sysconfdir}/connman/main.conf
     install -m 0644 ${UNPACKDIR}/ai35g-ntp.conf ${D}${sysconfdir}/systemd/timesyncd.conf.d/ai35g-ntp.conf
     install -m 0644 ${UNPACKDIR}/99-ai35g-persistent.conf ${D}${sysconfdir}/systemd/journald.conf.d/99-ai35g-persistent.conf
+    install -m 0644 ${UNPACKDIR}/booster-asteroid-qt6-restart.conf ${D}${sysconfdir}/systemd/user/booster-asteroid-qt6.service.d/restart.conf
     install -m 0644 ${UNPACKDIR}/ai35g-timed.conf ${D}${sysconfdir}/tmpfiles.d/ai35g-timed.conf
     install -m 0644 ${UNPACKDIR}/ai35g_wcn_cali.bin ${D}${nonarch_base_libdir}/firmware/ai35g_wcn_cali.bin
 
