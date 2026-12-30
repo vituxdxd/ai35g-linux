@@ -2,24 +2,26 @@
 
 # Modifications to mainline Linux 7.4.0
 
-This document catalogs every change made on top of upstream Linux 7.4.0 (base commit `c912c0c963de`) to run on the Microwear ULTRA Ai 3 5G (`UNISOC SL8541E / SC9832E`, *sharkle*). All 28 patches and the configuration fragment (`patches/ai35g-dw99-opt.fragment`) live under `patches/`.
+This document catalogs every change made on top of upstream Linux 7.4.0 (base commit `c912c0c963de`) to run on the Microwear ULTRA Ai 3 5G (`UNISOC SL8541E / SC9832E`, *sharkle*). All 30 patches and the configuration fragment (`patches/ai35g-dw99-opt.fragment`) live under `patches/`.
 
 For mainline bugs suitable for upstream submission, see [UPSTREAM-BUGS.md](UPSTREAM-BUGS.md).
 
 ## Applying the patch series
 
-Patches `0001` through `0026` are standard `git format-patch` files (older subjects still say `[PATCH XX/23]` from the original series count). Patch `0027` was exported with `diff -uN`, so apply it with `patch -p1`:
+Patches `0001` through `0026` are standard `git format-patch` files (older subjects still say `[PATCH XX/23]` from the original series count). Patches `0027` through `0030` were exported with `diff -uN`, so apply them with `patch -p1`:
 
 ```sh
 git checkout c912c0c963de
 git am patches/000*.patch patches/001*.patch patches/002[0-6]*.patch
 patch -p1 < patches/0027-ai35g-deep-sleep-pmsys-and-wifi-mgmt-fix.patch
 patch -p1 < patches/0028-ai35g-fix-dpu-dsi-hang-and-apahb-reset.patch
+patch -p1 < patches/0029-ai35g-fix-dpu-wake-up-all-60fps.patch
+patch -p1 < patches/0030-ai35g-gpu-clk-mux-pd-shadow-and-dsi-log.patch
 ```
 
 The fragment [patches/ai35g-dw99-opt.fragment](../../patches/ai35g-dw99-opt.fragment) records the `Kconfig` choices derived from comparing against the DW99 reference Linux 4.14.133 kernel.
 
-## Overview of all 27 patches
+## Overview of all 30 patches
 
 | # | Patch | Area / main files | Summary |
 |---|---|---|---|
@@ -51,6 +53,8 @@ The fragment [patches/ai35g-dw99-opt.fragment](../../patches/ai35g-dw99-opt.frag
 | 0026 | [0026-ai35g-thermal-em-and-null-gov-guards.patch](../../patches/0026-ai35g-thermal-em-and-null-gov-guards.patch) | `sc9832e-ai35g.dts`, `sprd-sc9832e-cpufreq.c`, `thermal_core.c`, `thermal_sysfs.c` | CPU Energy Model (`dynamic-power-coefficient = <135>`) and `tz->governor == NULL` guards |
 | 0027 | [0027-ai35g-deep-sleep-pmsys-and-wifi-mgmt-fix.patch](../../patches/0027-ai35g-deep-sleep-pmsys-and-wifi-mgmt-fix.patch) | `ai35g-sharkle-pm.c`, `ai35g_vsp_drv.c`, `ai35g_wifi.c`, DTS, `Makefile` | SharkLE `syscore` deep-sleep save/restore, `arm,no-tick-in-suspend` on `/timer`, `PD_MM_TOP` gating at VSP probe, and `wiphy->mgmt_stypes` fix |
 | 0028 | [0028-ai35g-fix-dpu-dsi-hang-and-apahb-reset.patch](../../patches/0028-ai35g-fix-dpu-dsi-hang-and-apahb-reset.patch) | `sprd_drm.c`, `sprd_dpu.{c,h}`, `sprd_dsi.{c,h}`, `panel-chipone-co5300.c`, `ai35g-sharkle-pm.c`, DTS | DRM suspend/resume (`drm_mode_config_helper_suspend`/`resume`), save/restore `AP_AHB+0x38/+0x40/+0x50` (DPHY enable `0x3`), `AP_AHB_RST` resets (`BIT(1)` DPU / `BIT(0)` DSI matching DW99), DSI mutex, `-ENODEV` guard while off, and `sleep_on_zero=false` |
+| 0029 | [0029-ai35g-fix-dpu-wake-up-all-60fps.patch](../../patches/0029-ai35g-fix-dpu-wake-up-all-60fps.patch) | `drivers/gpu/drm/sprd/sprd_dpu.c` | Replace `wake_up_interruptible_all()` with `wake_up_all()` in the DPU ISR so `wait_event_timeout()` (`TASK_UNINTERRUPTIBLE`) wakes immediately; fixes the 6.3 FPS regression back to 60.2 FPS |
+| 0030 | [0030-ai35g-gpu-clk-mux-pd-shadow-and-dsi-log.patch](../../patches/0030-ai35g-gpu-clk-mux-pd-shadow-and-dsi-log.patch) | `sc9832e-clk.c`, `sc9832e-pd.c`, `sprd_dsi.c` | Add `sprd_gpu_comp_ops` muxing across all 5 GPU parents (`256/307.2/384/512/600 MHz` via `gpll`), restore `sprd_sc9832e_gpu_clk_cfg` in `pd_gpu` instead of stale `saved_val`, and demote the `sprd_dsi_dump_regs()` header from `pr_info` to `pr_debug` |
 
 ## Fixes to existing mainline Linux 7.4.0 code
 
@@ -87,7 +91,7 @@ Comparing against a reference DW99 `boot.img` (same SL8541E SoC, Linux 4.14.133)
 - `Kconfig`: `CONFIG_HZ_100=y`, LZ4 `ZRAM`, `PSI`, `LRU_GEN`, `ARM64_ERRATUM_843419`, `CRYPTO_CRC32`/`CRC32C`, while disabling `THP`, `KSM`, `NUMA`, `SCHED_SMT`, `SVE`, `KEXEC`, `DEBUG_MEMORY_INIT`, `MEMTEST`, `RCU_TRACE`, and `CORESIGHT_CPU_DEBUG`.
 - Thermal: `sustainable-power = <1000>` and `70/85/110 C` trips. Patch `0026` adds `dynamic-power-coefficient = <135>` on `cpu0..cpu3` so the Energy Model registers cleanly and `power_allocator` can bind.
 
-## SharkLE deep sleep, DPU/DSI, and `pm_sys` loader (`0027` and `0028`)
+## SharkLE deep sleep, DPU/DSI, GPU, and `pm_sys` loader (`0027` to `0030`)
 
 Patches `0027` and `0028` complete `mem=deep` suspend/resume using the register sequence derived from shipped `sml.img` (BL31 `plat/sprd/sharkle/pm.c`), stock Linux 4.4.83 `pm-sharkle.c`, and the DW99 reference `boot.img`:
 
@@ -95,9 +99,12 @@ Patches `0027` and `0028` complete `mem=deep` suspend/resume using the register 
 - `drivers/gpu/drm/sprd/sprd_drm.c`, `sprd_dpu.{c,h}`, `sprd_dsi.{c,h}`, and `panel-chipone-co5300.c` (`0028`): add `SYSTEM_SLEEP_PM_OPS` (`drm_mode_config_helper_suspend`/`resume`) so the panel receives `0x28`/`0x10` before `AP_SYS` power-off and DPU/DSI/DPHY PLL/CO5300 reinitialize cleanly on wake; wire `AP_AHB_RST` (`0x04 BIT(1)` DPU and `BIT(0)` DSI, matching DW99 DTS); serialize `sprd_dsi_host_transfer()` with `ctx->lock` (returning `-ENODEV` when DSI is off); clear `evt_stop` before `BIT_DPU_RUN`; switch stop wait to uninterruptible 150 ms with reset recovery; and default `sleep_on_zero=false` because MCE keeps `dpms=On` when setting `brightness=0` (sending `0x28`/`0x10` outside suspend killed TE).
 - `drivers/media/platform/sprd/ai35g_vsp_drv.c`: asserts `MASK_PD_MM_TOP_FORCE_SHUTDOWN` (`BIT(25)` at `0x402b001c`) after probe so `PD_MM_TOP` stays off until `/dev/video0` is opened.
 - `arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts`: sets `arm,no-tick-in-suspend` on `/timer`. Because the 26 MHz counter halts in `deep`, this tells `rtc_resume()` to inject elapsed sleep time from `sc2721-rtc`.
+- `drivers/gpu/drm/sprd/sprd_dpu.c` (`0029`): patch `0028` changed `dpu_wait_stop_done()` to `wait_event_timeout()` (`TASK_UNINTERRUPTIBLE`, 150 ms), while the ISR kept calling `wake_up_interruptible_all(&ctx->wait_queue)`. Every EDPI frame slept the full timer (~159 ms at `HZ=100`, 6.3 FPS). Changing both ISR calls (`BIT_DPU_INT_UPDATE_DONE` and `BIT_DPU_INT_DONE`) to `wake_up_all()` restored 60.2 FPS.
+- `drivers/clk/sprd/sc9832e-clk.c`, `drivers/pmdomain/sprd/sc9832e-pd.c`, and `drivers/gpu/drm/sprd/sprd_dsi.c` (`0030`): `sprd_comp_determine_rate()` only calls `divider_determine_rate()`, trapping `gpu-clk` on `twpll-384m` (`192/384 MHz`). `sprd_gpu_comp_ops` selects across all 5 GPU parents (`twpll-256m`, `twpll-307m2`, `twpll-384m`, `twpll-512m`, and `gpll` at 600 MHz; `opp-680000000` clamps to 600 MHz without PLL relock) and records the latest value in `sprd_sc9832e_gpu_clk_cfg`. `sc9832e-pd.c` restores that value on `power_on` instead of a stale `saved_val` at `0x60100004`. `sprd_dsi_dump_regs()` demoted its `pr_info` header to `pr_debug` (its inner `print_hex_dump` still uses `KERN_INFO` and will move to `KERN_DEBUG` in a follow-up).
+- `ai35g-powerd`: removed the boot-time write of `s2idle` to `/sys/power/mem_sleep` (it raced against `ai35g-pmsys-load.service`; `mem_sleep_default=s2idle` on the kernel command line already covers the window before `pm_sys` loads).
 - Userspace (`yocto/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-pmsys-load.py`): reads the Cortex-M4 firmware directly from `/dev/disk/by-partlabel/pm_sys` (trimmed before `AVB0`), validates the vector table, enables `AON_EB1 BIT(22)` (`0x402e1004`) and `AON_EB2 BIT(14)` (`0x402e10b0`), resets `CM4_SYS` and `CM4_CORE`, copies 32-bit words within `0x50800000..0x5080ec00`, and switches `/sys/power/mem_sleep` to `deep` only when `cm4_sts & 2` and `sp_dslp_ena & 1`.
 
-Measured on `v136 #13`: cold boot after Power-hold reboot loaded `pm_sys` on the first try (`sts=0x2`, `sp_dslp_ena=0x1`, `mem_sleep=deep`); 10 rapid (0.25 s) MCE blank/unblank cycles passed with zero DRM errors; and two consecutive `mem=deep` cycles hit `ap_deep=+1` (`ap_deep=2`, `pub_deep=1` on cycle 1), restoring `AP_AHB+0x40=0x3`, `DPU_SZ=0x01f6019c`, `DSI_RST=0x1`, `PHY_STATUS=0x1f02`/`0x1f12`, 16 `AP_AHB` and 6 `AP_CLK` regs, `d_wall == d_rtc` (10 s == 10 s and 2 s == 2 s), and `co5300` `0x0a=0x9c` with zero errors. Early wake after 2 s on cycle 2 and unplugged current draw remain open.
+Measured on `v138 #15`: cold boot with the fixed `ai35g-powerd` kept `mem_sleep=s2idle [deep]` and zero failed units. `gpu-clk` switched cleanly across `256 MHz` (`twpll-256m`, `reg0x4=0x0`), `384 MHz` (`twpll-384m`, `reg0x4=0x2`), `512 MHz` (`twpll-512m`, `reg0x4=0x3`), and `600 MHz` (`gpll`, `gpll_gate=0x1`) both before and after suspend. 10 rapid (0.25 s) blank/unblank cycles at `600 MHz` passed with zero errors (`103.8 DPU IRQ/s`, `89.1 GPU IRQ/s`). Real `mem=deep` hit `ap_deep=+1` (`d_wall=2.20 s`, `d_rtc=2 s`, `co5300` `0x0a=0x9c`, `POST_ERRS=0`), and post-sleep `drmModePageFlip` held `avg=16.60 ms` (`60.2 FPS`, min `16.45 ms`, max `16.76 ms`). Early wake after 2 s and unplugged current draw remain open.
 
 ## References
 

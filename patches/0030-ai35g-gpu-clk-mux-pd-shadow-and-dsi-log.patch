@@ -1,0 +1,216 @@
+From: Vitor <vituxdxd@users.noreply.github.com>
+Subject: [PATCH 30/30] ai35g: enable gpu-clk mux switching, fix pd_gpu restore race, quiet DSI dumps
+
+1. drivers/clk/sprd/sc9832e-clk.c: sprd_comp_determine_rate() only calls
+   divider_determine_rate(), keeping gpu-clk stuck on twpll-384m (192/384 MHz)
+   and never enabling gpll (600 MHz). Add dedicated sprd_gpu_comp_ops that
+   selects across all 5 GPU parents (256/307.2/384/512/600 MHz) and exports
+   the latest mux/div register value.
+2. drivers/pmdomain/sprd/sc9832e-pd.c: do not overwrite 0x60100004 with a
+   stale saved_val when allow_power_off=N or after a clock update while
+   pd_gpu is off; restore sprd_sc9832e_gpu_clk_cfg instead.
+3. drivers/gpu/drm/sprd/sprd_dsi.c: demote sprd_dsi_dump_regs() from
+   pr_info to pr_debug to eliminate ~90 lines of hex spam on every wake.
+
+---
+--- a/drivers/clk/sprd/sc9832e-clk.c
++++ b/drivers/clk/sprd/sc9832e-clk.c
+@@ -1247,11 +1247,135 @@
+ };
+ 
+ /* 0x60100000 gpu clocks */
++u32 sprd_sc9832e_gpu_clk_cfg;
++bool sprd_sc9832e_gpu_clk_cfg_valid;
++EXPORT_SYMBOL_GPL(sprd_sc9832e_gpu_clk_cfg);
++EXPORT_SYMBOL_GPL(sprd_sc9832e_gpu_clk_cfg_valid);
++
+ static const char * const gpu_parents[] = { "twpll-256m", "twpll-307m2",
+ 					    "twpll-384m", "twpll-512m",
+ 					    "gpll" };
+-static SPRD_COMP_CLK(gpu_clk, "gpu-clk", gpu_parents, 0x4,
+-		     0, 3, 4, 3, 0);
++
++static int sprd_gpu_comp_determine_rate(struct clk_hw *hw,
++					struct clk_rate_request *req)
++{
++	int i, num = clk_hw_get_num_parents(hw);
++	struct clk_hw *best_parent = NULL;
++	unsigned long best_rate = 0, best_prate = 0;
++	unsigned int best_div = 9;
++
++	for (i = 0; i < num; i++) {
++		struct clk_hw *par = clk_hw_get_parent_by_index(hw, i);
++		unsigned long prate, r;
++		unsigned int div;
++
++		if (!par)
++			continue;
++		prate = clk_hw_get_rate(par);
++		if (!prate)
++			continue;
++		for (div = 1; div <= 8; div++) {
++			r = prate / div;
++			if (r <= req->rate &&
++			    (r > best_rate || (r == best_rate && div < best_div))) {
++				best_rate = r;
++				best_parent = par;
++				best_prate = prate;
++				best_div = div;
++			}
++		}
++	}
++	if (!best_parent)
++		return -EINVAL;
++
++	req->best_parent_hw = best_parent;
++	req->best_parent_rate = best_prate;
++	req->rate = best_rate;
++	return 0;
++}
++
++static unsigned long sprd_gpu_comp_recalc_rate(struct clk_hw *hw,
++					       unsigned long parent_rate)
++{
++	struct sprd_comp *cc = hw_to_sprd_comp(hw);
++
++	return sprd_div_helper_recalc_rate(&cc->common, &cc->div, parent_rate);
++}
++
++static u8 sprd_gpu_comp_get_parent(struct clk_hw *hw)
++{
++	struct sprd_comp *cc = hw_to_sprd_comp(hw);
++
++	return sprd_mux_helper_get_parent(&cc->common, &cc->mux);
++}
++
++static int sprd_gpu_comp_write_cfg(struct sprd_comp *cc, u8 index,
++				   unsigned long rate,
++				   unsigned long parent_rate)
++{
++	unsigned long div_val = divider_get_val(rate, parent_rate, NULL,
++						cc->div.width, 0);
++	u32 reg = ((u32)index << cc->mux.shift) |
++		  ((u32)div_val << cc->div.shift);
++
++	sprd_sc9832e_gpu_clk_cfg = reg;
++	WRITE_ONCE(sprd_sc9832e_gpu_clk_cfg_valid, true);
++	return regmap_write(cc->common.regmap, cc->common.reg, reg);
++}
++
++static int sprd_gpu_comp_set_parent(struct clk_hw *hw, u8 index)
++{
++	struct sprd_comp *cc = hw_to_sprd_comp(hw);
++	u32 reg = (sprd_sc9832e_gpu_clk_cfg_valid ? sprd_sc9832e_gpu_clk_cfg : 0);
++	u32 mmask = GENMASK(cc->mux.width + cc->mux.shift - 1, cc->mux.shift);
++
++	reg = (reg & ~mmask) | ((u32)index << cc->mux.shift);
++	sprd_sc9832e_gpu_clk_cfg = reg;
++	WRITE_ONCE(sprd_sc9832e_gpu_clk_cfg_valid, true);
++	return regmap_write(cc->common.regmap, cc->common.reg, reg);
++}
++
++static int sprd_gpu_comp_set_rate(struct clk_hw *hw, unsigned long rate,
++				  unsigned long parent_rate)
++{
++	struct sprd_comp *cc = hw_to_sprd_comp(hw);
++	u8 idx = sprd_sc9832e_gpu_clk_cfg_valid ?
++		 ((sprd_sc9832e_gpu_clk_cfg >> cc->mux.shift) &
++		  ((1U << cc->mux.width) - 1)) :
++		 sprd_mux_helper_get_parent(&cc->common, &cc->mux);
++
++	return sprd_gpu_comp_write_cfg(cc, idx, rate, parent_rate);
++}
++
++static int sprd_gpu_comp_set_rate_and_parent(struct clk_hw *hw,
++					     unsigned long rate,
++					     unsigned long parent_rate,
++					     u8 index)
++{
++	struct sprd_comp *cc = hw_to_sprd_comp(hw);
++
++	return sprd_gpu_comp_write_cfg(cc, index, rate, parent_rate);
++}
++
++static const struct clk_ops sprd_gpu_comp_ops = {
++	.get_parent		= sprd_gpu_comp_get_parent,
++	.set_parent		= sprd_gpu_comp_set_parent,
++	.determine_rate		= sprd_gpu_comp_determine_rate,
++	.recalc_rate		= sprd_gpu_comp_recalc_rate,
++	.set_rate		= sprd_gpu_comp_set_rate,
++	.set_rate_and_parent	= sprd_gpu_comp_set_rate_and_parent,
++};
++
++static struct sprd_comp gpu_clk = {
++	.mux	= _SPRD_MUX_CLK(0, 3, NULL),
++	.div	= _SPRD_DIV_CLK(0x0, 4, 3),
++	.common = {
++		.regmap		= NULL,
++		.reg		= 0x4,
++		.hw.init	= CLK_HW_INIT_PARENTS("gpu-clk", gpu_parents,
++						      &sprd_gpu_comp_ops, 0),
++	}
++};
+ 
+ static struct sprd_clk_common *sc9832e_gpu_clk[] = {
+ 	&gpu_clk.common,
+--- a/drivers/pmdomain/sprd/sc9832e-pd.c
++++ b/drivers/pmdomain/sprd/sc9832e-pd.c
+@@ -13,6 +13,9 @@
+ #include <linux/pm_domain.h>
+ #include <linux/regmap.h>
+ 
++extern u32 sprd_sc9832e_gpu_clk_cfg;
++extern bool sprd_sc9832e_gpu_clk_cfg_valid;
++
+ static bool allow_power_off = true;
+ module_param(allow_power_off, bool, 0644);
+ MODULE_PARM_DESC(allow_power_off, "allow hardware power-gating of PM domain (default: true)");
+@@ -24,6 +27,7 @@
+ 	u32 force_shutdown_mask;
+ 	u32 auto_shutdown_mask;
+ 	void __iomem *save_reg;
++	u32 save_addr;
+ 	u32 saved_val;
+ 	bool has_saved;
+ };
+@@ -39,8 +43,15 @@
+ 		return ret;
+ 
+ 	usleep_range(500, 1000);
+-	if (pd->save_reg && pd->has_saved)
+-		writel_relaxed(pd->saved_val, pd->save_reg);
++	if (!allow_power_off)
++		return 0;
++	if (pd->save_reg) {
++		if (pd->save_addr == 0x60100004 &&
++		    READ_ONCE(sprd_sc9832e_gpu_clk_cfg_valid))
++			writel_relaxed(sprd_sc9832e_gpu_clk_cfg, pd->save_reg);
++		else if (pd->has_saved)
++			writel_relaxed(pd->saved_val, pd->save_reg);
++	}
+ 	return 0;
+ }
+ 
+@@ -86,8 +97,10 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	if (!of_property_read_u32(np, "sprd,save-reg", &save_addr) && save_addr)
++	if (!of_property_read_u32(np, "sprd,save-reg", &save_addr) && save_addr) {
++		pd->save_addr = save_addr;
+ 		pd->save_reg = devm_ioremap(dev, save_addr, 4);
++	}
+ 
+ 	pd->auto_shutdown_mask = pd->force_shutdown_mask >> 1;
+ 	pd->genpd.name = np->name;
+--- a/drivers/gpu/drm/sprd/sprd_dsi.c
++++ b/drivers/gpu/drm/sprd/sprd_dsi.c
+@@ -248,7 +248,7 @@
+ 	for (i = 0; i < ARRAY_SIZE(buf); i++)
+ 		buf[i] = readl(ctx->base + i * 4);
+ 
+-	pr_info("DSI[%s] regs 0x21800000..0x218000fc:\n", tag);
++	pr_debug("DSI[%s] regs 0x21800000..0x218000fc:\n", tag);
+ 	print_hex_dump(KERN_INFO, "  0x21800000+", DUMP_PREFIX_OFFSET, 16, 4,
+ 		       buf, sizeof(buf), false);
+ }

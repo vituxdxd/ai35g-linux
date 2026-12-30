@@ -550,8 +550,8 @@ fn main() {
     init_alsa_mixer();
     spawn_vibrator_bridge();
 
-    // Ensure kernel autosleep uses safe s2idle freeze mode
-    write_sysfs("/sys/power/mem_sleep", "s2idle");
+    // Leave /sys/power/mem_sleep alone: kernel cmdline defaults to s2idle and
+    // ai35g-pmsys-load.service switches it to deep once CM4 pm_sys is ready.
     write_sysfs("/proc/sys/vm/dirty_writeback_centisecs", "1500");
     write_sysfs("/proc/sys/vm/dirty_expire_centisecs", "3000");
 

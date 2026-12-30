@@ -1,0 +1,32 @@
+From: Vitor <vituxdxd@users.noreply.github.com>
+Subject: [PATCH 29/29] drm/sprd: use wake_up_all() in sprd_dpu_isr() to restore 60 FPS
+
+Patch 0028 switched dpu_wait_stop_done() from
+wait_event_interruptible_timeout() to wait_event_timeout()
+(TASK_UNINTERRUPTIBLE) while sprd_dpu_isr() kept calling
+wake_up_interruptible_all(), which ignores TASK_UNINTERRUPTIBLE
+waiters. Every EDPI frame therefore stalled for the full 150 ms
+timer (~159.9 ms/frame = 6.25 FPS) before re-checking evt_stop.
+
+Use wake_up_all() for both BIT_DPU_INT_UPDATE_DONE and
+BIT_DPU_INT_DONE so waiters wake immediately (~14.5 ms / 60 FPS).
+
+---
+--- a/drivers/gpu/drm/sprd/sprd_dpu.c
++++ b/drivers/gpu/drm/sprd/sprd_dpu.c
+@@ -893,13 +893,13 @@
+ 	/* dpu update done isr */
+ 	if (reg_val & BIT_DPU_INT_UPDATE_DONE) {
+ 		ctx->evt_update = true;
+-		wake_up_interruptible_all(&ctx->wait_queue);
++		wake_up_all(&ctx->wait_queue);
+ 	}
+ 
+ 	/* dpu stop done isr */
+ 	if (reg_val & BIT_DPU_INT_DONE) {
+ 		ctx->evt_stop = true;
+-		wake_up_interruptible_all(&ctx->wait_queue);
++		wake_up_all(&ctx->wait_queue);
+ 	}
+ 
+ 	if ((ctx->if_type == SPRD_DPU_IF_EDPI && (reg_val & BIT_DPU_INT_TE)) || (reg_val & BIT_DPU_INT_VSYNC))

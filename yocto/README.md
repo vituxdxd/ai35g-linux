@@ -24,7 +24,8 @@ Antes de rodar o `bitbake asteroid-image`:
 1. Compile os daemons em Rust (`rust/daemons/`) para `aarch64-unknown-linux-gnu` em modo release e faça `strip --strip-unneeded`. A receita `ai35g-daemons_0.1.bb` usa `SRC_URI = "file:///srv/ai35g/..."`, então ajuste esses caminhos para o seu ambiente de build (ou copie os binários para lá).
 2. Em `build/conf/local.conf`, adicione `LICENSE_FLAGS_ACCEPTED:append = " commercial"` porque `gstreamer1.0-libav`, `ffmpeg` e `mpv` exigem a flag comercial.
 
-- `CONFIG_PM_DEBUG=y` e `CONFIG_PM_SLEEP_DEBUG=y`: ligados no `config-7.4-v128` em diante (e no `v136`) para diagnóstico de suspend.
+- `CONFIG_PM_DEBUG=y` e `CONFIG_PM_SLEEP_DEBUG=y`: ligados no `config-7.4-v128` em diante (incluindo o `v138`) para diagnóstico de suspend.
+- `ai35g-powerd`: no `v138`, deixou de escrever `s2idle` em `/sys/power/mem_sleep` no arranque para não disputar corrida com o `ai35g-pmsys-load.service`.
 - Extras de desenvolvimento usados no `local.conf` da VM de build (`yocto/`): `allow-root-login`, `empty-root-password`, `bash`, `htop` e `packagegroup-tools-bluetooth`.
 
 Com o ambiente do AsteroidOS carregado (`MACHINE=ai35g`):

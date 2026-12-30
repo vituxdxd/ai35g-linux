@@ -2,7 +2,7 @@ Português (BR) | [English](en/UPSTREAM-BUGS.md)
 
 # Bugs e ajustes encontrados no Linux 7.4.0
 
-Durante o port do Microwear ULTRA Ai 3 5G (`UNISOC SL8541E/SC9832E`, *sharkle*) para o Linux 7.4.0 mainline, apareceram bugs reais do kernel e peculiaridades de silício que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (28 arquivos sobre a base `c912c0c963de`, licença GPL-2.0). Para a tabela patch a patch, veja [KERNEL-CHANGES.md](KERNEL-CHANGES.md).
+Durante o port do Microwear ULTRA Ai 3 5G (`UNISOC SL8541E/SC9832E`, *sharkle*) para o Linux 7.4.0 mainline, apareceram bugs reais do kernel e peculiaridades de silício que ainda não foram enviados às listas upstream. Os patches completos estão em `patches/` (30 arquivos sobre a base `c912c0c963de`, licença GPL-2.0). Para a tabela patch a patch, veja [KERNEL-CHANGES.md](KERNEL-CHANGES.md).
 
 ## Bugs do Linux 7.4.0 corrigidos no bring-up
 
@@ -56,6 +56,11 @@ No `v125`, regravar `power_allocator` em `/sys/class/thermal/thermal_zone1/polic
 - `drivers/gpu/drm/sprd/sprd_drm.c`: não tinha `.pm` (`SYSTEM_SLEEP_PM_OPS`). Quando `AP_SYS` desligava em `ap_deep=+1`, `DPU`, `DSI` e `DPHY` zeravam (`DPU_SZ=0`, `DSI_RST=0`), gerando loop de `dpu wait for stop done`. Adicionado `drm_mode_config_helper_suspend`/`resume`.
 - `drivers/pmdomain/sprd/ai35g-sharkle-pm.c`: passou a salvar/restaurar `AP_AHB+0x38`, `+0x40` (enable da DPHY `0x3`, igual ao DTS do DW99) e `+0x50`. Sem `+0x40`, o PLL da DPHY falhava em travar na volta (`PHY_STATUS=0x1f00` vs `0x1f12`).
 - `drivers/gpu/drm/sprd/sprd_dpu.{c,h}`, `sprd_dsi.{c,h}` e `panel-chipone-co5300.c`: liga `AP_AHB_RST` (`BIT(1)` DPU / `BIT(0)` DSI, igual ao DW99), serializa transferências DSI com `ctx->lock` (retornando `-ENODEV` se desligado/em reset), limpa `evt_stop` antes de `BIT_DPU_RUN`, usa espera não-interruptível de 150 ms e muda o padrão de `sleep_on_zero` para `false` (`mce` mantém `dpms=On` ao escrever `brightness=0`; `0x28`/`0x10` agora rodam limpos no suspend real).
+
+## Regressão de 6,3 FPS no DPU e mux/shadow da GPU (`0029` e `0030`)
+
+- `drivers/gpu/drm/sprd/sprd_dpu.c` (`0029`): com `dpu_wait_stop_done()` em `wait_event_timeout()` (`TASK_UNINTERRUPTIBLE`, 150 ms) e o ISR ainda chamando `wake_up_interruptible_all()`, todo frame EDPI expirava o timer inteiro (~159 ms, 6,3 FPS). Trocar para `wake_up_all()` resolveu na hora (60,2 FPS pós-`mem=deep`).
+- `drivers/clk/sprd/sc9832e-clk.c` e `drivers/pmdomain/sprd/sc9832e-pd.c` (`0030`): `sprd_comp_determine_rate()` só ajusta o divisor e deixa `gpu-clk` travado em `twpll-384m` (`192/384 MHz`), enquanto `sc9832e-pd.c` regravava um `saved_val` velho (`0x12`) no `0x60100004` ao ligar `pd_gpu`. O `0030` adiciona `sprd_gpu_comp_ops` (256 a 600 MHz via `gpll`) e restaura o último valor programado.
 
 ## Para envio upstream
 
