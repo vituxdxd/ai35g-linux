@@ -224,6 +224,8 @@ struct AodConfig {
     sched_enabled: bool,
     start_min: u32,
     end_min: u32,
+    auto_screen_off: bool,
+    screen_timeout: u32,
 }
 
 impl Default for AodConfig {
@@ -233,8 +235,27 @@ impl Default for AodConfig {
             sched_enabled: false,
             start_min: 20 * 60,
             end_min: 5 * 60,
+            auto_screen_off: true,
+            screen_timeout: 15,
         }
     }
+}
+
+fn parse_timeout_secs(raw: &str, default_secs: u32) -> u32 {
+    let s = raw
+        .trim()
+        .trim_start_matches("int32 ")
+        .trim_start_matches("uint32 ")
+        .trim_start_matches("double ")
+        .trim_matches('\'')
+        .trim_matches('"')
+        .trim();
+    if let Ok(v) = s.parse::<f64>() {
+        if v.is_finite() && v >= 5.0 {
+            return (v.round() as u32).clamp(5, 600);
+        }
+    }
+    default_secs
 }
 
 fn read_aod_config_from_dconf() -> AodConfig {
@@ -263,11 +284,20 @@ fn read_aod_config_from_dconf() -> AodConfig {
                 "aod-schedule-enabled" => cfg.sched_enabled = v.trim() == "true",
                 "aod-schedule-start" => cfg.start_min = parse_hhmm(v, 20 * 60),
                 "aod-schedule-end" => cfg.end_min = parse_hhmm(v, 5 * 60),
+                "auto-screen-off" => cfg.auto_screen_off = v.trim() == "true",
+                "screen-timeout" => cfg.screen_timeout = parse_timeout_secs(v, 15),
                 _ => {}
             }
         }
     }
     cfg
+}
+
+fn run_mcetool(args: &[&str]) {
+    let status = Command::new("/usr/sbin/mcetool").args(args).status();
+    if status.is_err() {
+        let _ = Command::new("/usr/bin/mcetool").args(args).status();
+    }
 }
 
 fn apply_mce_lpm(enable: bool) {
@@ -276,14 +306,35 @@ fn apply_mce_lpm(enable: bool) {
     } else {
         "--set-low-power-mode=disabled"
     };
-    let status = Command::new("/usr/sbin/mcetool").arg(arg).status();
-    if status.is_err() {
-        let _ = Command::new("/usr/bin/mcetool").arg(arg).status();
-    }
+    run_mcetool(&[arg]);
     eprintln!(
         "[ai35g-powerd] AOD schedule enforced: low-power-mode={}",
         if enable { "enabled" } else { "disabled" }
     );
+}
+
+fn apply_mce_auto_screen_off(enable: bool, timeout_secs: u32) {
+    if enable {
+        let dim_arg = format!("--set-dim-timeout={}", timeout_secs);
+        run_mcetool(&[
+            "--set-inhibit-mode=disabled",
+            "--set-tklock-blank=enabled",
+            "--set-never-blank=disabled",
+            "--set-dim-timeouts=15,30,60,120,300",
+            &dim_arg,
+            "--set-blank-timeout=3",
+        ]);
+        eprintln!(
+            "[ai35g-powerd] auto screen-off enabled (dim={}s, blank=+3s)",
+            timeout_secs
+        );
+    } else {
+        run_mcetool(&[
+            "--set-inhibit-mode=stay-on",
+            "--set-tklock-blank=disabled",
+        ]);
+        eprintln!("[ai35g-powerd] auto screen-off disabled (stay-on)");
+    }
 }
 
 fn spawn_aod_schedule_watcher() {
@@ -296,6 +347,7 @@ fn spawn_aod_schedule_watcher() {
             .and_then(|m| m.modified().ok());
         let mut cfg = read_aod_config_from_dconf();
         let mut last_applied_lpm: Option<bool> = None;
+        let mut last_applied_blank: Option<(bool, u32)> = None;
 
         let inotify_fd = unsafe { inotify_init1(IN_CLOEXEC) };
         let mut watch_added = false;
@@ -324,13 +376,15 @@ fn spawn_aod_schedule_watcher() {
                 let new_cfg = read_aod_config_from_dconf();
                 if new_cfg != cfg {
                     eprintln!(
-                        "[ai35g-powerd] AOD config updated: aod={} sched={} {:02}:{:02}->{:02}:{:02}",
+                        "[ai35g-powerd] display config updated: aod={} sched={} {:02}:{:02}->{:02}:{:02} auto_off={} timeout={}s",
                         new_cfg.aod_enabled,
                         new_cfg.sched_enabled,
                         new_cfg.start_min / 60,
                         new_cfg.start_min % 60,
                         new_cfg.end_min / 60,
-                        new_cfg.end_min % 60
+                        new_cfg.end_min % 60,
+                        new_cfg.auto_screen_off,
+                        new_cfg.screen_timeout
                     );
                     cfg = new_cfg;
                 }
@@ -343,6 +397,12 @@ fn spawn_aod_schedule_watcher() {
             if last_applied_lpm != Some(want_lpm) {
                 apply_mce_lpm(want_lpm);
                 last_applied_lpm = Some(want_lpm);
+            }
+
+            let want_blank = (cfg.auto_screen_off, cfg.screen_timeout);
+            if last_applied_blank != Some(want_blank) {
+                apply_mce_auto_screen_off(want_blank.0, want_blank.1);
+                last_applied_blank = Some(want_blank);
             }
 
             let timeout_ms = if cfg.aod_enabled && cfg.sched_enabled {

@@ -1,0 +1,65 @@
+Upstream-Status: Pending
+
+--- a/src/qml/DisplayPage.qml
++++ b/src/qml/DisplayPage.qml
+@@ -86,6 +86,21 @@
+     }
+ 
+     ConfigurationValue {
++        id: autoScreenOff
++        key: "/org/asteroidos/settings/auto-screen-off"
++        defaultValue: true
++    }
++
++    ConfigurationValue {
++        id: screenTimeout
++        key: "/org/asteroidos/settings/screen-timeout"
++        defaultValue: 15
++    }
++
++    property var timeoutLabels: ["15 s", "30 s", "1 min", "2 min", "5 min"]
++    property var timeoutValues: [15, 30, 60, 120, 300]
++
++    ConfigurationValue {
+         id: nightstandEnabled
+         key: "/desktop/asteroid/nightstand/enabled"
+         defaultValue: true
+@@ -137,6 +152,38 @@
+                 text: qsTrId("id-automatic-brightness")
+                 checked: displaySettings.ambientLightSensorEnabled
+                 onCheckedChanged: displaySettings.ambientLightSensorEnabled = checked
++            }
++
++            RowSeparator {}
++
++            LabeledSwitch {
++                height: rowHeight
++                width: parent.width
++                text: Qt.locale().name.startsWith("pt") ? "Apagar tela auto" : "Auto screen off"
++                checked: autoScreenOff.value
++                onCheckedChanged: {
++                    if (autoScreenOff.value === checked)
++                        return
++                    autoScreenOff.value = checked
++                }
++            }
++
++            RowSeparator {
++                visible: autoScreenOff.value
++            }
++
++            OptionCycler {
++                height: rowHeight
++                width: parent.width
++                visible: autoScreenOff.value
++                text: Qt.locale().name.startsWith("pt") ? "Tempo de tela" : "Screen timeout"
++                valueArray: timeoutLabels
++                currentValue: timeoutLabels[timeoutValues.indexOf(Math.round(Number(screenTimeout.value)))] || timeoutLabels[0]
++                onValueChanged: (value) => {
++                    var v = timeoutValues[timeoutLabels.indexOf(value)]
++                    if (v !== undefined && Math.round(Number(screenTimeout.value)) !== v)
++                        screenTimeout.value = v
++                }
+             }
+ 
+             RowSeparator {}

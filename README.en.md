@@ -10,12 +10,12 @@ If TWRP is already installed and you want to flash right away, head to [docs/en/
 
 ## Current status
 
-The watch currently runs kernel `v138 #15`, built from the 30 patches in this repository on top of base commit `c912c0c963de`. The live `asteroidos.ext4` rootfs carries `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-tuning.service`, `ai35g-pmsys-load.{py,service}` (sending `AT+ARMLOG=0`/`AT+LOGLEVEL=0` to Marlin2), event-driven `ai35g-powerd` (zero idle wakeups), automatic screen-off on inactivity (15 s dim, 18 s off), and `journald` with `SyncIntervalSec=5m`.
+The watch currently runs kernel `v138 #15`, built from the 30 patches in this repository on top of base commit `c912c0c963de`. The live `asteroidos.ext4` rootfs carries `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-tuning.service`, `ai35g-pmsys-load.{py,service}` (sending `AT+ARMLOG=0`/`AT+LOGLEVEL=0` to Marlin2), event-driven `ai35g-powerd` (zero idle wakeups), configurable automatic screen-off and screen timeout (`15 s` to `5 min`) in Settings > Display, and `journald` with `SyncIntervalSec=5m`.
 
 | Area | Status |
 |---|---|
 | Boot and kernel | Linux 7.4.0 (`c912c0c963de` + 30 patches), packed with the SPRD DTB shim and AVB signature. The 120 s `/wd` watchdog is opt-in via `/sdcard/.ai35g-test-boot` and stays off during normal boots |
-| Display and AOD | Chipone CO5300 AMOLED (412x502 @ 60 Hz, command mode) on DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), dynamic TE gating, automatic screen-off on inactivity (15 s dim, 18 s off; 10 s from lockscreen), and time-window AOD scheduling in Settings. Patch `0028` adds `sprd_drm` suspend/resume, `AP_AHB_RST` resets (`BIT(1)` DPU / `BIT(0)` DSI, matching DW99), DSI transfer mutex, and `sleep_on_zero=false` default. Patch `0029` changes `wake_up_interruptible_all()` to `wake_up_all()` in the DPU ISR, fixing the 6.3 FPS regression back to `60.2 FPS` (`avg=16.60 ms` post-`mem=deep`) |
+| Display and AOD | Chipone CO5300 AMOLED (412x502 @ 60 Hz, command mode) on DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), dynamic TE gating, configurable auto screen-off and timeout (`15 s`, `30 s`, `1 min`, `2 min`, `5 min`) in Settings > Display, and time-window AOD scheduling in Settings. Patch `0028` adds `sprd_drm` suspend/resume, `AP_AHB_RST` resets (`BIT(1)` DPU / `BIT(0)` DSI, matching DW99), DSI transfer mutex, and `sleep_on_zero=false` default. Patch `0029` changes `wake_up_interruptible_all()` to `wake_up_all()` in the DPU ISR, fixing the 6.3 FPS regression back to `60.2 FPS` (`avg=16.60 ms` post-`mem=deep`) |
 | GPU | Mali-T820 via Panfrost (`HW_ISSUE_10649` / `JS_CONFIG_START_MMU`). Uses `PAN_MESA_DEBUG=noafbc` to avoid `DATA_INVALID_FAULT` on multi-tile jobs. Patch `0030` adds `sprd_gpu_comp_ops` (`256/307.2/384/512/600 MHz` via `gpll`) and restores `sprd_sc9832e_gpu_clk_cfg` on `pd_gpu` |
 | Input | Hynitron CST3xx/CST9217 touch (5-point, malformed frame filter), upstream MCE double-tap wake, Power key via PMIC EIC, and rotary crown (`ai35g-crownd`) |
 | Power and CPU | SC2721 FGU battery with IR-drop OCV compensation and charger status. `sprd-sc9832e` cpufreq DVFS (`transition_latency=500 us`, Energy Model with `dynamic-power-coefficient = <135>`) powers MPLL down at 768 MHz. Read-only `sprd-efuse` confirmed silicon `BIN 4, low_volt=1` (`4-1-65` OPPs validated). `core-pd` at `100/700/2500 us`, `HZ_100`, `power_allocator` (`70/85/110 C` trips), gating of 8 idle clocks, `pd_gpu`, and `PD_MM_TOP` off at boot until `/dev/video0` opens |
@@ -78,16 +78,16 @@ The only small radio file tracked in the repo is `ai35g_wcn_cali.bin` (3,920 byt
 
 ## Release images (`v2026.12.30-k7.4-v138`)
 
-The release published under [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2026.12.30-k7.4-v138) matches the exact stack running on the watch (`v138 #15` + ready-to-flash AsteroidOS rootfs, without proprietary firmwares `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Includes the Marlin2 standby fix (`AT+ARMLOG=0` and `AT+LOGLEVEL=0`), automatic screen-off on inactivity (15 s dim, 18 s off), event-driven `ai35g-powerd`, `journald` with `SyncIntervalSec=5m`, `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-timed.conf`, `ai35g-tuning.service`, and `ai35g-pmsys-load.{py,service}`.
+The release published under [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2026.12.30-k7.4-v138) matches the exact stack running on the watch (`v138 #15` + ready-to-flash AsteroidOS rootfs, without proprietary firmwares `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Includes the Marlin2 standby fix (`AT+ARMLOG=0` and `AT+LOGLEVEL=0`), configurable Auto screen off and Screen timeout (`15 s` / `30 s` / `1 min` / `2 min` / `5 min`) in Settings > Display, event-driven `ai35g-powerd`, `journald` with `SyncIntervalSec=5m`, `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-timed.conf`, `ai35g-tuning.service`, and `ai35g-pmsys-load.{py,service}`.
 
 | File | Size | SHA-256 |
 |---|---|---|
 | `asteroid-boot.img.zst` | 12,251,181 bytes | `c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6` |
-| `asteroidos.ext4.zst` | 216,864,686 bytes | `30cca67f9ad18d90b6c8f914b660b9a37d2af5ff1a30ba084d9f60af01bc0056` |
+| `asteroidos.ext4.zst` | 217,152,312 bytes | `aad3047c65625c1833ca3e8ab2db6ad9bbccc974ddc744bdbd455f149598b2e4` |
 
 Uncompressed image hashes:
 - `asteroid-boot.img` (`v138 #15`, 36,700,160 bytes): `0d539aa6f56c1275928a20504c2381c62987f11e9b3d01bf41ddde03cbc93385`
-- `asteroidos.ext4` (1,342,177,280 bytes): `c1b8fb189dff0f1f71fbc429b07fcd0d3022e0ddbe58746f6d242b91bdfa46f1`
+- `asteroidos.ext4` (1,342,177,280 bytes): `5fc1ca57116fef158921467065853ec6062249bd5b34c643a433c9e9c5667619`
 
 ## Repository layout
 
