@@ -1,0 +1,388 @@
+From: Vitor <vituxdxd@users.noreply.github.com>
+Subject: [PATCH 28/28] ai35g: add sprd_drm suspend/resume, AP_AHB resets, DSI transfer locking, save DPHY enable across deep sleep
+
+Fixes permanently black/frozen screen after rapid blank/unblank or deep sleep:
+1. sprd_drm lacked SYSTEM_SLEEP_PM_OPS (drm_mode_config_helper_suspend/resume),
+   so AP_SYS power-off in mem=deep wiped DPU/DSI/DPHY registers to zero.
+2. ai35g-sharkle-pm.c did not save/restore AP_AHB+0x38/+0x40/+0x50 across
+   AP_SYS power-off; AP_AHB+0x40 holds DPHY enable (0x3, matching DW99 DTS),
+   without which DPHY PLL fails to lock (PHY_STATUS=0x1f00 vs 0x1f12) on wake.
+3. MCE keeps dpms=On and only sets brightness=0; sending DCS 0x28/0x10 outside
+   DRM modeset killed TE (vblank/stop timeouts) while unlocked DSI transfers
+   could wedge the TX payload FIFO forever.
+
+Wire AP_AHB_RST (0x04 BIT(1) DPU, BIT(0) DSI matching DW99 DTS), serialize DSI
+enable/disable/transfer with ctx->lock, reject transfers when DSI is off/in reset,
+reset stalled DPU/FIFO blocks, default sleep_on_zero=false (suspend handles
+0x28/0x10 cleanly), and restore cur_brightness on panel re-enable.
+
+---
+--- a/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
++++ b/arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts
+@@ -297,10 +297,12 @@
+ };
+ 
+ &dpu {
++	sprd,ap-ahb = <&ap_ahb_regs>;
+ 	status = "okay";
+ };
+ 
+ &dsi {
++	sprd,ap-ahb = <&ap_ahb_regs>;
+ 	status = "okay";
+ 
+ 	panel@0 {
+--- a/drivers/gpu/drm/sprd/sprd_drm.c
++++ b/drivers/gpu/drm/sprd/sprd_drm.c
+@@ -15,6 +15,7 @@
+ #include <drm/drm_drv.h>
+ #include <drm/drm_fbdev_dma.h>
+ #include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_modeset_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_of.h>
+ #include <drm/drm_probe_helper.h>
+@@ -176,6 +177,28 @@
+ };
+ MODULE_DEVICE_TABLE(of, drm_match_table);
+ 
++static int sprd_drm_suspend(struct device *dev)
++{
++	struct drm_device *drm = dev_get_drvdata(dev);
++
++	if (!drm || !drm->registered)
++		return 0;
++
++	return drm_mode_config_helper_suspend(drm);
++}
++
++static int sprd_drm_resume(struct device *dev)
++{
++	struct drm_device *drm = dev_get_drvdata(dev);
++
++	if (!drm || !drm->registered)
++		return 0;
++
++	return drm_mode_config_helper_resume(drm);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sprd_drm_pm_ops, sprd_drm_suspend, sprd_drm_resume);
++
+ static struct platform_driver sprd_drm_driver = {
+ 	.probe = sprd_drm_probe,
+ 	.remove = sprd_drm_remove,
+@@ -183,6 +206,7 @@
+ 	.driver = {
+ 		.name = "sprd-drm-drv",
+ 		.of_match_table = drm_match_table,
++		.pm = pm_sleep_ptr(&sprd_drm_pm_ops),
+ 	},
+ };
+ 
+--- a/drivers/gpu/drm/sprd/sprd_dpu.h
++++ b/drivers/gpu/drm/sprd/sprd_dpu.h
+@@ -79,6 +79,8 @@
+ 	wait_queue_head_t wait_queue;
+ 	bool evt_update;
+ 	bool evt_stop;
++	bool needs_reset;
++	struct regmap *ap_ahb;
+ };
+ 
+ /**
+--- a/drivers/gpu/drm/sprd/sprd_dpu.c
++++ b/drivers/gpu/drm/sprd/sprd_dpu.c
+@@ -9,8 +9,10 @@
+ #include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/of_graph.h>
+ #include <linux/platform_device.h>
++#include <linux/regmap.h>
+ #include <linux/wait.h>
+ #include <linux/workqueue.h>
+ 
+@@ -167,6 +169,17 @@
+ 	struct drm_plane base;
+ };
+ 
++static void dpu_apahb_reset(struct dpu_context *ctx)
++{
++	if (!ctx->ap_ahb)
++		return;
++	/* SharkLE AP_AHB_RST (0x04) BIT(1) = DISPC_SOFT_RST (matches DW99). */
++	regmap_update_bits(ctx->ap_ahb, 0x04, BIT(1), BIT(1));
++	udelay(20);
++	regmap_update_bits(ctx->ap_ahb, 0x04, BIT(1), 0);
++	udelay(20);
++}
++
+ static int dpu_wait_stop_done(struct sprd_dpu *dpu)
+ {
+ 	struct dpu_context *ctx = &dpu->ctx;
+@@ -175,14 +188,15 @@
+ 	if (ctx->stopped)
+ 		return 0;
+ 
+-	rc = wait_event_interruptible_timeout(ctx->wait_queue, ctx->evt_stop,
+-					      msecs_to_jiffies(500));
++	rc = wait_event_timeout(ctx->wait_queue, ctx->evt_stop,
++				msecs_to_jiffies(150));
+ 	ctx->evt_stop = false;
+ 
+ 	ctx->stopped = true;
+ 
+ 	if (!rc) {
+-		drm_err(dpu->drm, "dpu wait for stop done time out!\n");
++		ctx->needs_reset = true;
++		drm_err(dpu->drm, "dpu wait for stop done time out; scheduling reset\n");
+ 		return -ETIMEDOUT;
+ 	}
+ 
+@@ -472,6 +486,7 @@
+ 
+ 		dpu_reg_set(ctx, ctx->regs->int_en, BIT_DPU_INT_ERR);
+ 	} else if (ctx->if_type == SPRD_DPU_IF_EDPI) {
++		ctx->evt_stop = false;
+ 		dpu_reg_set(ctx, ctx->regs->dpu_ctrl, BIT_DPU_RUN);
+ 
+ 		ctx->stopped = false;
+@@ -485,6 +500,11 @@
+ 	u32 int_mask = 0;
+ 	int i;
+ 
++	if (ctx->needs_reset) {
++		dpu_apahb_reset(ctx);
++		ctx->needs_reset = false;
++	}
++
+ 	writel(0x00, ctx->base + r->bg_color);
+ 	/*
+ 	 * Disable every layer before configuring anything: the bootloader
+@@ -549,6 +569,11 @@
+ 
+ 	writel(0x00, ctx->base + ctx->regs->int_en);
+ 	writel(0xff, ctx->base + ctx->regs->int_clr);
++	if (ctx->needs_reset) {
++		dpu_apahb_reset(ctx);
++		ctx->needs_reset = false;
++		ctx->stopped = true;
++	}
+ }
+ 
+ static void sprd_dpi_init(struct sprd_dpu *dpu)
+@@ -934,6 +959,10 @@
+ 		return ret;
+ 	}
+ 
++	ctx->ap_ahb = syscon_regmap_lookup_by_phandle(dev->of_node, "sprd,ap-ahb");
++	if (IS_ERR(ctx->ap_ahb))
++		ctx->ap_ahb = NULL;
++
+ 	init_waitqueue_head(&ctx->wait_queue);
+ 
+ 	return 0;
+--- a/drivers/gpu/drm/sprd/sprd_dsi.h
++++ b/drivers/gpu/drm/sprd/sprd_dsi.h
+@@ -6,6 +6,7 @@
+ #ifndef __SPRD_DSI_H__
+ #define __SPRD_DSI_H__
+ 
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/device.h>
+ #include <linux/regmap.h>
+@@ -90,6 +91,9 @@
+ 	struct videomode vm;
+ 	bool enabled;
+ 	bool started;	/* state_reset + HS clock issued (sprd_dsi_start) */
++	bool needs_reset;
++	struct mutex lock;
++	struct regmap *ap_ahb;
+ 
+ 	u8 work_mode;
+ 	u8 burst_mode;
+--- a/drivers/gpu/drm/sprd/sprd_dsi.c
++++ b/drivers/gpu/drm/sprd/sprd_dsi.c
+@@ -6,8 +6,10 @@
+ #include <linux/clk.h>
+ #include <linux/component.h>
+ #include <linux/kernel.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/regmap.h>
+ #include <linux/platform_device.h>
+ #include <video/mipi_display.h>
+ 
+@@ -430,6 +432,17 @@
+ #define ns_to_cycle(ns, byte_clk) \
+ 	DIV_ROUND_UP((ns) * (byte_clk), 1000000)
+ 
++static void sprd_dsi_apahb_reset(struct dsi_context *ctx)
++{
++	if (!ctx->ap_ahb)
++		return;
++	/* SharkLE AP_AHB_RST (0x04) BIT(0) = DSI_SOFT_RST (matches DW99). */
++	regmap_update_bits(ctx->ap_ahb, 0x04, BIT(0), BIT(0));
++	udelay(20);
++	regmap_update_bits(ctx->ap_ahb, 0x04, BIT(0), 0);
++	udelay(20);
++}
++
+ static void sprd_dsi_init(struct dsi_context *ctx)
+ {
+ 	struct sprd_dsi *dsi = container_of(ctx, struct sprd_dsi, ctx);
+@@ -438,6 +451,13 @@
+ 	u16 max_rd_time;
+ 	int div;
+ 
++	if (ctx->needs_reset ||
++	    !dsi_reg_rd(ctx, CMD_MODE_STATUS, GEN_CMD_WDATA_FIFO_EMPTY, 3) ||
++	    !dsi_reg_rd(ctx, CMD_MODE_STATUS, GEN_CMD_CMD_FIFO_EMPTY, 5)) {
++		sprd_dsi_apahb_reset(ctx);
++		ctx->needs_reset = false;
++	}
++
+ 	writel(0, ctx->base + SOFT_RESET);
+ 	writel(0xffffffff, ctx->base + MASK_PROTOCOL_INT);
+ 	writel(0xffffffff, ctx->base + MASK_INTERNAL_INT);
+@@ -908,8 +928,10 @@
+ 	struct dsi_context *ctx = &dsi->ctx;
+ 	int ret;
+ 
++	mutex_lock(&ctx->lock);
+ 	if (ctx->enabled) {
+ 		drm_warn(dsi->drm, "dsi is initialized\n");
++		mutex_unlock(&ctx->lock);
+ 		return;
+ 	}
+ 
+@@ -949,6 +971,7 @@
+ 	ctx->enabled = true;
+ 	ctx->started = false;
+ 	sprd_dsi_start(ctx);
++	mutex_unlock(&ctx->lock);
+ }
+ 
+ static void sprd_dsi_encoder_disable(struct drm_encoder *encoder)
+@@ -963,12 +986,18 @@
+ 	}
+ 
+ 	sprd_dpu_stop(dpu);
+-	sprd_dsi_dump_regs(ctx, "disable");
+-	sprd_dphy_fini(ctx);
+-	sprd_dsi_fini(ctx);
+ 
++	mutex_lock(&ctx->lock);
+ 	ctx->started = false;
+ 	ctx->enabled = false;
++	sprd_dsi_dump_regs(ctx, "disable");
++	sprd_dphy_fini(ctx);
++	sprd_dsi_fini(ctx);
++	if (ctx->needs_reset) {
++		sprd_dsi_apahb_reset(ctx);
++		ctx->needs_reset = false;
++	}
++	mutex_unlock(&ctx->lock);
+ }
+ 
+ static const struct drm_encoder_helper_funcs sprd_encoder_helper_funcs = {
+@@ -1056,6 +1085,11 @@
+ 	ctx->max_rd_time = 6000;
+ 	ctx->int0_mask = 0xffffffff;
+ 	ctx->int1_mask = 0xffffffff;
++	ctx->ap_ahb = syscon_regmap_lookup_by_phandle(dev->of_node, "sprd,ap-ahb");
++	if (IS_ERR(ctx->ap_ahb))
++		ctx->ap_ahb = NULL;
++
++	mutex_init(&ctx->lock);
+ 	ctx->enabled = false;
+ 	ctx->started = false;
+ 
+@@ -1137,6 +1171,13 @@
+ 	struct sprd_dsi *dsi = host_to_dsi(host);
+ 	const u8 *tx_buf = msg->tx_buf;
+ 	u32 lp_val = (msg->flags & MIPI_DSI_MSG_USE_LPM) ? CMD_MODE_LP_CMD_MASK : 0;
++	ssize_t ret = 0;
++
++	mutex_lock(&dsi->ctx.lock);
++	if (!dsi->ctx.enabled || !readl(dsi->ctx.base + SOFT_RESET)) {
++		mutex_unlock(&dsi->ctx.lock);
++		return -ENODEV;
++	}
+ 
+ 	/*
+ 	 * Runtime brightness writes (mce/systemd-backlight) arrive while the
+@@ -1156,15 +1197,19 @@
+ 		u8 lsb = (msg->tx_len > 0) ? tx_buf[0] : 0;
+ 		u8 msb = (msg->tx_len > 1) ? tx_buf[1] : 0;
+ 
+-		return sprd_dsi_rd_pkt(&dsi->ctx, msg->channel, msg->type,
+-				msb, lsb, msg->rx_buf, msg->rx_len);
++		ret = sprd_dsi_rd_pkt(&dsi->ctx, msg->channel, msg->type,
++				      msb, lsb, msg->rx_buf, msg->rx_len);
++	} else if (msg->tx_buf && msg->tx_len) {
++		ret = sprd_dsi_wr_pkt(&dsi->ctx, msg->channel, msg->type,
++				      tx_buf, msg->tx_len);
++		if (ret == -ETIMEDOUT) {
++			dsi->ctx.needs_reset = true;
++			sprd_dsi_state_reset(&dsi->ctx);
++		}
+ 	}
+ 
+-	if (msg->tx_buf && msg->tx_len)
+-		return sprd_dsi_wr_pkt(&dsi->ctx, msg->channel, msg->type,
+-					tx_buf, msg->tx_len);
+-
+-	return 0;
++	mutex_unlock(&dsi->ctx.lock);
++	return ret;
+ }
+ 
+ static const struct mipi_dsi_host_ops sprd_dsi_host_ops = {
+--- a/drivers/gpu/drm/panel/panel-chipone-co5300.c
++++ b/drivers/gpu/drm/panel/panel-chipone-co5300.c
+@@ -36,7 +36,7 @@
+ };
+ 
+ /* Put CO5300 into DCS Display Off + Sleep In when MCE sets brightness=0. */
+-static bool sleep_on_zero = true;
++static bool sleep_on_zero = false;
+ module_param(sleep_on_zero, bool, 0644);
+ MODULE_PARM_DESC(sleep_on_zero, "enter DCS sleep-in when brightness=0 (default: true)");
+ 
+@@ -170,6 +170,11 @@
+ 	ctx->enabled = (dsi_ctx.accum_err == 0);
+ 	ctx->sleeping = false;
+ 	ctx->idle_mode = false;
++	if (ctx->enabled && ctx->cur_brightness > 0) {
++		u8 bl_cmd[2] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, ctx->cur_brightness };
++
++		mipi_dsi_generic_write(ctx->dsi, bl_cmd, sizeof(bl_cmd));
++	}
+ 	mutex_unlock(&ctx->lock);
+ 
+ 	return dsi_ctx.accum_err;
+@@ -324,6 +329,8 @@
+ 			ret = mipi_dsi_generic_write(dsi, payload, sizeof(payload));
+ 	}
+ 	mutex_unlock(&ctx->lock);
++	if (ret == -ENODEV)
++		return 0;
+ 	if (schedule_idle)
+ 		mod_delayed_work(system_dfl_wq, &ctx->idle_work, msecs_to_jiffies(450));
+ 	return ret < 0 ? ret : 0;
+--- a/drivers/pmdomain/sprd/ai35g-sharkle-pm.c
++++ b/drivers/pmdomain/sprd/ai35g-sharkle-pm.c
+@@ -96,6 +96,9 @@
+ 
+ /* Extra AP_AHB registers from stock pm-sharkle.c (saved/restored across AP_SYS power-off) */
+ static const u32 ai35g_ap_ahb_extra_regs[] = {
++	0x0038, /* AP_AHB_MISC_CFG / bus ctrl */
++	0x0040, /* MISC_PIN_FUN / DPHY enable (DW99 syscon 0x40 mask 0x3) */
++	0x0050, /* AP_AHB_CLK_CFG */
+ 	0x0054, /* CA53_CKG_SEL_CFG */
+ 	0x0058, /* S5_LPC */
+ 	0x005c, /* AP_ASYNC_BRG */

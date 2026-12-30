@@ -10,16 +10,16 @@ If TWRP is already installed and you want to flash right away, head to [docs/en/
 
 ## Current status
 
-The watch currently runs kernel `v133 #10`, built from the 27 patches in this repository on top of base commit `c912c0c963de`. The latest clean Yocto rootfs snapshot is `v113 #108` (`v2026.12.26-k7.4-b108`); changes from `v114` through `v133` (VSP V4L2 decoder, DW99 tuning, CPU Energy Model, deep sleep, and `pm_sys` loader) are already reflected in `patches/` and `yocto/meta-ai35g/`.
+The watch currently runs kernel `v136 #13`, built from the 28 patches in this repository on top of base commit `c912c0c963de`. The live `asteroidos.ext4` rootfs carries `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-tuning.service`, and `ai35g-pmsys-load.{py,service}` (with old Servo and `yt-dlp` removed).
 
 | Area | Status |
 |---|---|
-| Boot and kernel | Linux 7.4.0 (`c912c0c963de` + 27 patches), packed with the SPRD DTB shim and AVB signature. The 120 s `/wd` watchdog is opt-in via `/sdcard/.ai35g-test-boot` and stays off during normal boots |
-| Display and AOD | Chipone CO5300 AMOLED (412x502 @ 60 Hz, command mode) on DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), dynamic TE gating, and time-window AOD scheduling in Settings |
+| Boot and kernel | Linux 7.4.0 (`c912c0c963de` + 28 patches), packed with the SPRD DTB shim and AVB signature. The 120 s `/wd` watchdog is opt-in via `/sdcard/.ai35g-test-boot` and stays off during normal boots |
+| Display and AOD | Chipone CO5300 AMOLED (412x502 @ 60 Hz, command mode) on DPU lite-r1p0, idle-mode AOD (`DCS 0x39/0x38`), dynamic TE gating, and time-window AOD scheduling in Settings. Patch `0028` adds `sprd_drm` suspend/resume, `AP_AHB_RST` resets (`BIT(1)` DPU / `BIT(0)` DSI, matching DW99), DSI transfer mutex, and `sleep_on_zero=false` default (`0x28`/`0x10` run in real suspend), fixing rapid blank/unblank and `ap_deep=+1` wake hangs |
 | GPU | Mali-T820 via Panfrost (`HW_ISSUE_10649` / `JS_CONFIG_START_MMU`). Uses `PAN_MESA_DEBUG=noafbc` to avoid `DATA_INVALID_FAULT` on multi-tile jobs |
 | Input | Hynitron CST3xx/CST9217 touch (5-point, malformed frame filter), upstream MCE double-tap wake, Power key via PMIC EIC, and rotary crown (`ai35g-crownd`) |
 | Power and CPU | SC2721 FGU battery with IR-drop OCV compensation and charger status. `sprd-sc9832e` cpufreq DVFS (`transition_latency=500 us`, Energy Model with `dynamic-power-coefficient = <135>`) powers MPLL down at 768 MHz. Read-only `sprd-efuse` confirmed silicon `BIN 4, low_volt=1` (`4-1-65` OPPs validated). `core-pd` at `100/700/2500 us`, `HZ_100`, `power_allocator` (`70/85/110 C` trips), gating of 8 idle clocks, `pd_gpu`, and `PD_MM_TOP` off at boot until `/dev/video0` opens |
-| Deep sleep (`mem=deep`) | `ai35g-pmsys-load.service` loads the Cortex-M4 `pm_sys` firmware from local `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) after `ai35g-wcn-init.service`, sets `AON_EB1 BIT(22)` and `AON_EB2 BIT(14)` for cold boots, releases `CM4_SYS_SOFT_RST` and `CM4_CORE_SOFT_RST`, and switches `mem_sleep` to `deep` once `cm4_sts & 2` and `sp_dslp_ena & 1`. Patch `0027` (`ai35g-sharkle-pm.c` + `arm,no-tick-in-suspend`) saves/restores `AP_AHB`, `AP_APB`, `AP_CLK`, `AON_APB`, and `INTC`, keeping wall clock aligned to `sc2721-rtc`. On the first cycle after boot, `AP_SYS` and `PUB_SYS` power down (`ap_deep=+1`, `pub_deep=+1`, `ap_lslp=+1`, 15 `AP_AHB` and 6 `AP_CLK` regs restored) and wake cleanly on `sc2721-rtc` (`d_wall == d_rtc`) |
+| Deep sleep (`mem=deep`) | `ai35g-pmsys-load.service` loads the Cortex-M4 `pm_sys` firmware from local `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) after `ai35g-wcn-init.service`, sets `AON_EB1 BIT(22)` and `AON_EB2 BIT(14)` (confirmed on cold boot after Power-hold reboot: `sts=0x2`, `sp_dslp_ena=0x1`, `mem_sleep=deep`), releases `CM4_SYS_SOFT_RST` and `CM4_CORE_SOFT_RST`, and switches `mem_sleep` to `deep`. Patches `0027` + `0028` (`ai35g-sharkle-pm.c` now saving `AP_AHB+0x38/+0x40/+0x50` to keep DPHY enable `0x3`, `arm,no-tick-in-suspend`, and `sprd_drm` suspend/resume) entered `ap_deep=+1` on two consecutive cycles (`ap_deep=2`, `pub_deep=1` on cycle 1, 16 `AP_AHB` and 6 `AP_CLK` regs restored, `d_wall == d_rtc`, `co5300` `0x0a=0x9c`, zero DRM/DPHY errors) |
 | Wi-Fi and Bluetooth | Native Marlin2 WCN bootstrap, SIPC, `wlan0`, and `hci0` validated concurrently (0% packet loss on local tests). Patch `0027` fixes a NULL Oops in `cfg80211_rx_mgmt_ext+0x44` by initializing `wiphy->mgmt_stypes` |
 | Audio and mic | Native SC9832E VBC + SC2721 ALSA (mono speaker and mic with +18 dB digital boost on ADC0). PulseAudio logs a harmless `ALSA woke us up` warning when opening capture |
 | GNSS (GPS/GLONASS/BeiDou) | Integrated SharkLE GE2 driver at `/dev/sttygnss0`. Initial RF calibration runs before bringing up `btwf`, avoiding Wi-Fi drops; indoor testing delivered 25 KB of telemetry and PVT packets in 8 s |
@@ -32,15 +32,14 @@ The watch currently runs kernel `v133 #10`, built from the 27 patches in this re
 
 ## What still needs testing or fixing
 
-- Repeated deep sleep across cycles 2, 3, and onward: after cycle 1 hits `ap_deep=+1` and `pub_deep=+1` and wakes via `sc2721-rtc`, later cycles still sleep for the exact RTC interval (`d_wall == d_rtc`), but `ap_deep` and `pub_deep` stay at `+0` in 7-20 s tests (`AP_AHB` does not reset). Root cause is still open.
-- Cold-boot retest of `pm_sys`: the cold-boot fix in `ai35g-pmsys-load.py` (`AON_EB1 BIT(22)`, `AON_EB2 BIT(14)`, `CM4_SYS`/`CM4_CORE` reset, 32-bit word copy) is written and deployed, waiting on verification after a fresh Power-hold reboot.
-- Unplugged current draw measurement in `deep` mode to quantify real screen-off battery life.
+- `pub_deep` across consecutive cycles and early wake: on `v136`, both consecutive cycles hit `ap_deep=+1` (`ap_deep=2`), while cycle 2 woke after 2 s (instead of 8 s) with `pub_deep=+0`. Unplugged current draw in `deep` still needs measurement to quantify real screen-off battery life.
+- Visually confirm `sleep_on_zero=false` keeps the AMOLED completely dark while plugged into USB (when `musb` blocks `mem=deep`, pixels stay black with `0x51=0x00`; during actual `mem=deep`, `sprd_drm_suspend` sends `0x28`/`0x10`).
 - Outdoor GPS satellite fix (`$GPGGA`/`$GNRMC`): RF telemetry works indoors, but open-sky testing has not been run yet.
 - Walking step counts (`SC7A22`) and hard-iron magnetometer calibration (`AF6837`).
 - Heart-rate/PPG and ambient light sensors: neither responded on I2C even with `vddsim2` enabled. The stock Android image also sets `jx.heartrate=false`.
 - Raw host USB reset (`USBDEVFS_RESET`) can still leave ADB offline until reboot.
 - `mpv` drops frames at 1080p (`21/60` in testing) due to CPU-to-GPU upload overhead on Mali-T820; up to 720p plays smoothly.
-- No prebuilt binaries are uploaded to GitHub Releases yet. `ai35g-updater` (Ed25519-signed updates) is documented in [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md) but not implemented.
+- `ai35g-updater` (Ed25519-signed updates) is documented in [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md) but not implemented yet.
 
 ## Planned Rust projects
 
@@ -76,22 +75,22 @@ On first boot, `ai35g-extract-fw.service` runs `scripts/ai35g-extract-fw.sh`, re
 
 The only small radio file tracked in the repo is `ai35g_wcn_cali.bin` (3,920 bytes), a generic RF calibration table containing no MAC address or serial number.
 
-## Release images (`v2026.12.26-k7.4-b108`)
+## Release images (`v2026.12.29-k7.4-v136`)
 
-The latest packaged Yocto image (783 packages, 1280 MiB ext4 with 726 MiB used and 439 MiB free) has the reference hashes below. No `.zst` assets have been uploaded to GitHub Releases yet; until then, you can build from `yocto/meta-ai35g/`.
+The release published under [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2026.12.29-k7.4-v136) matches the exact stack running on the watch (`v136 #13` + sanitized rootfs stripped of credentials, logs, SSH host keys, and proprietary firmwares `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Old Servo and `yt-dlp` are removed; `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-timed.conf`, `ai35g-tuning.service`, and `ai35g-pmsys-load.{py,service}` are included.
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `asteroid-boot.img.zst` | 12,215,274 bytes | `591321332c3a7ada83e174e373c76d99692691e9c4c58255066d819f4ded54c2` |
-| `asteroidos.ext4.zst` | 251,712,420 bytes | `a349a86029c82ad72286e9ec681a0d6205555e369e7607e76fd30f1774e74341` |
+| `asteroid-boot.img.zst` | 12,250,532 bytes | `14783e812ef5e44988314e144ca214fe629c45dabe72c9ee93f7f0313cae3c4d` |
+| `asteroidos.ext4.zst` | 216,639,841 bytes | `43c3da9a1886ff900f2e6b7028136dec298bb08811254e2a6a0a10793d75fa37` |
 
 Uncompressed image hashes:
-- `asteroid-boot.img` (`v113 #108`, 36,700,160 bytes): `4b6b54d554a803a2b7a068471724bcdaccccdfa96adbcde722dda144356e0ea0`
-- `asteroidos.ext4` (1,342,177,280 bytes): `2147e512e2c320a2ff0da9658499f297ec91f1e018ea0629ac83b651196766e4`
+- `asteroid-boot.img` (`v136 #13`, 36,700,160 bytes): `bd7aafaa791203a79ab378e53cfebcffc6e39fb600867aae010527064cde9013`
+- `asteroidos.ext4` (1,342,177,280 bytes): `8136b4658bdcff902865fbac00b029c8cb7051afe5311090ba8fa19942b99045`
 
 ## Repository layout
 
-- `patches/`: 27 patches for Linux 7.4.0 plus `patches/ai35g-dw99-opt.fragment`.
+- `patches/`: 28 patches for Linux 7.4.0 plus `patches/ai35g-dw99-opt.fragment`.
 - `scripts/`: `force-twrp.sh` (writes `boot-recovery` to `misc`/`mmcblk0p4` via `adb` or generates `misc-recovery.bin` for `spd_dump`), `ai35g-extract-fw.sh`, `make-release-manifest.py`, `pack_k74.py`, `shim.S`, `rootfs-init.sh`, `wd.c`, `ai35g-usb-adb.sh`, and `ai35g-sprddtb.rs`.
 - `rust/daemons/`: `ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`, `ai35g-bootimg`, and `ai35g-sprddtb`.
 - `rust/tools/`: input test helpers (`vtouch`, `evread`, `touchdump`).
@@ -107,6 +106,7 @@ Requires `aarch64-linux-gnu-gcc`, `make`, `dtc`, Rust toolchain (for `ai35g-sprd
 # Base: Linux 7.4.0 (commit c912c0c963de)
 git am patches/000*.patch patches/001*.patch patches/002[0-6]*.patch
 patch -p1 < patches/0027-ai35g-deep-sleep-pmsys-and-wifi-mgmt-fix.patch
+patch -p1 < patches/0028-ai35g-fix-dpu-dsi-hang-and-apahb-reset.patch
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- ai35g_defconfig
 make -j$(nproc) ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image
 make -j$(nproc) ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- sprd/sc9832e-ai35g.dtb

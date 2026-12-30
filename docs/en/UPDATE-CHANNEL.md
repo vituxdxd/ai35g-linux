@@ -2,7 +2,7 @@
 
 # Update channel
 
-Because this project maintains a standalone BSP layer (`meta-ai35g`) without forking AsteroidOS, releases are designed to live directly in GitHub Releases under `vituxdxd/ai35g-linux`. No releases have been uploaded yet; once published, each release ships four files:
+Because this project maintains a standalone BSP layer (`meta-ai35g`) without forking AsteroidOS, releases live directly in GitHub Releases under `vituxdxd/ai35g-linux` (first published release: `v2026.12.29-k7.4-v136`). Each release ships four files:
 
 - `asteroid-boot.img.zst` (mainline Linux 7.4 kernel, initramfs, and SPRD-packed DTB)
 - `asteroidos.ext4.zst` (clean AsteroidOS rootfs with `ai35g-daemons`, `ffmpeg`, `v4l-utils`, and `mpv`)

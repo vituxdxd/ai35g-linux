@@ -2,7 +2,7 @@ Português (BR) | [English](en/UPDATE-CHANNEL.md)
 
 # Canal de atualizações
 
-Como este projeto mantém uma camada BSP própria (`meta-ai35g`) sem forkar o AsteroidOS inteiro, o canal de distribuição fica direto em GitHub Releases no repositório `vituxdxd/ai35g-linux`. Ainda não há releases publicadas; quando forem subidas, cada versão deve trazer quatro arquivos:
+Como este projeto mantém uma camada BSP própria (`meta-ai35g`) sem forkar o AsteroidOS inteiro, o canal de distribuição fica direto em GitHub Releases no repositório `vituxdxd/ai35g-linux` (primeira release publicada: `v2026.12.29-k7.4-v136`). Cada versão traz quatro arquivos:
 
 - `asteroid-boot.img.zst` (kernel Linux 7.4 mainline, initramfs e DTB no formato SPRD)
 - `asteroidos.ext4.zst` (rootfs AsteroidOS limpo com `ai35g-daemons`, `ffmpeg`, `v4l-utils` e `mpv`)

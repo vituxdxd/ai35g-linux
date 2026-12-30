@@ -12,7 +12,7 @@ No computador, instale `adb`, `zstd` e `sha256sum`. Os três arquivos esperados 
 - `asteroidos.ext4.zst`
 - `SHA256SUMS`
 
-Importante: a aba Releases deste repositório ainda não tem imagens `.zst` publicadas. Enquanto elas não saem, você precisa compilar o kernel e o rootfs usando a camada em [yocto/README.md](../yocto/README.md) e os patches em `patches/`, empacotando o boot com `scripts/pack_k74.py`. Assim que houver release publicada, baixe os três arquivos de lá.
+Baixe os três arquivos da aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (versão `v2026.12.29-k7.4-v136`). Se preferir compilar por conta própria, use `patches/` e [yocto/README.md](../yocto/README.md), empacotando o boot com `scripts/pack_k74.py`.
 
 Não siga este guia em outro modelo de smartwatch ou revisão de placa sem conferir antes o mapa de partições em `/sys/class/block/mmcblk0p*/uevent`.
 
@@ -26,7 +26,7 @@ Você não precisa extrair nada à mão. Tudo é lido direto do próprio relógi
   - `/dev/mmcblk0p25` gera `wcnmodem.bin` (1504 KiB)
   - `/dev/mmcblk0p23` gera `gpsgl.bin` (600 KiB)
   - `/dev/mmcblk0p24` gera `gpsbd.bin` (600 KiB)
-- Em todo boot, `ai35g-pmsys-load.service` roda `ai35g-pmsys-load.py` (após `ai35g-wcn-init.service`), lê o firmware `pm_sys` direto de `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) antes do rodapé `AVB0` e carrega na IRAM do Cortex-M4 (`0x50800000`). O serviço só troca `/sys/power/mem_sleep` para `deep` depois que o CM4 responde pronto (`cm4_sts & 2` e `sp_dslp_ena & 1`). Nota: o ajuste de boot a frio (`AON_EB1 BIT(22)` e `AON_EB2 BIT(14)`) ainda precisa ser confirmado após um reboot completo pelo botão Power.
+- Em todo boot, `ai35g-pmsys-load.service` roda `ai35g-pmsys-load.py` (após `ai35g-wcn-init.service`), lê o firmware `pm_sys` direto de `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) antes do rodapé `AVB0` e carrega na IRAM do Cortex-M4 (`0x50800000`). O serviço habilita `AON_EB1 BIT(22)` e `AON_EB2 BIT(14)` (validado em boot a frio) e só troca `/sys/power/mem_sleep` para `deep` depois que o CM4 responde pronto (`cm4_sts & 2` e `sp_dslp_ena & 1`).
 
 O `ai35g-extract-fw.sh` não altera as partições originais e pula qualquer arquivo que já exista em `/lib/firmware/`.
 

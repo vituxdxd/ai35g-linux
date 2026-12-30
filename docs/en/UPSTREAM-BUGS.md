@@ -2,7 +2,7 @@
 
 # Bugs and fixes found in mainline Linux 7.4.0
 
-While porting the Microwear ULTRA Ai 3 5G (`UNISOC SL8541E/SC9832E`, *sharkle*) to mainline Linux 7.4.0, we hit several genuine kernel bugs and silicon quirks that have not yet been sent upstream. All 27 patches live in `patches/` (base commit `c912c0c963de`, GPL-2.0). See [KERNEL-CHANGES.md](KERNEL-CHANGES.md) for the full patch table.
+While porting the Microwear ULTRA Ai 3 5G (`UNISOC SL8541E/SC9832E`, *sharkle*) to mainline Linux 7.4.0, we hit several genuine kernel bugs and silicon quirks that have not yet been sent upstream. All 28 patches live in `patches/` (base commit `c912c0c963de`, GPL-2.0). See [KERNEL-CHANGES.md](KERNEL-CHANGES.md) for the full patch table.
 
 ## Linux 7.4.0 bugs fixed during bring-up
 
@@ -47,7 +47,13 @@ On `v125`, rewriting `power_allocator` to `/sys/class/thermal/thermal_zone1/poli
 - `drivers/misc/ai35g_wifi.c`: receiving management frames (`meta->type == 1`) during suspend/s2idle triggered a NULL Oops at `cfg80211_rx_mgmt_ext+0x44` because `wiphy->mgmt_stypes` was left NULL. Patch `0027` points `wiphy->mgmt_stypes` at a static zeroed table and guards `cfg80211_rx_mgmt()`.
 - `drivers/media/platform/sprd/ai35g_vsp_drv.c`: `PD_MM_TOP` stayed powered on from boot even when `/dev/video0` was idle. `ai35g_vsp_probe()` now asserts `MASK_PD_MM_TOP_FORCE_SHUTDOWN` (`BIT(25)` at `0x402b001c`).
 - `drivers/pmdomain/sprd/ai35g-sharkle-pm.c` and `arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts`: adds `syscore` save/restore for `AP_AHB` (including `MERGE_S0_LPC` `0x00ac` and `M*/S*_LPC`), `AP_APB`, `AP_CLK`, `AON_APB`, and `INTC` (`W1S/W1C` for `AON_INTC_EN`), clock gating for `DSI`/`DISPC`/`VSP`/`GSP`/`OTG`/`DMA_PUB`/`UART1`/`MM`/`GPU`, and `arm,no-tick-in-suspend` on `/timer` so `rtc_resume()` keeps wall time synced to `sc2721-rtc`.
-- In userspace, `ai35g-pmsys-load.py` loads `pm_sys` from `mmcblk0p31` after `ai35g-wcn-init.service`, enabling `AON_EB1 BIT(22)` and `AON_EB2 BIT(14)` for cold boots, resetting `CM4_SYS`/`CM4_CORE`, and writing 32-bit words within `0x5080ec00`. Why `ap_deep`/`pub_deep` stay at `+0` after cycle 1 remains open.
+- In userspace, `ai35g-pmsys-load.py` loads `pm_sys` from `mmcblk0p31` after `ai35g-wcn-init.service`, enabling `AON_EB1 BIT(22)` and `AON_EB2 BIT(14)` for cold boots (confirmed after a Power-hold reboot: `sts=0x2`, `sp_dslp_ena=0x1`, `mem_sleep=deep`).
+
+## DRM/DPU/DSI hang on rapid blank and `ap_deep=+1` resume (`0028`)
+
+- `drivers/gpu/drm/sprd/sprd_drm.c`: lacked `.pm` (`SYSTEM_SLEEP_PM_OPS`). When `AP_SYS` powered off in `ap_deep=+1`, `DPU`/`DSI`/`DPHY` registers reset to zero (`DPU_SZ=0`, `DSI_RST=0`), triggering an endless `dpu wait for stop done` loop. Added `drm_mode_config_helper_suspend`/`resume`.
+- `drivers/pmdomain/sprd/ai35g-sharkle-pm.c`: now saves/restores `AP_AHB+0x38`, `+0x40` (DPHY enable `0x3`, matching DW99 DTS), and `+0x50`. Without `+0x40`, the DPHY PLL failed to lock on resume (`PHY_STATUS=0x1f00` vs `0x1f12`).
+- `drivers/gpu/drm/sprd/sprd_dpu.{c,h}`, `sprd_dsi.{c,h}`, and `panel-chipone-co5300.c`: wire `AP_AHB_RST` (`BIT(1)` DPU / `BIT(0)` DSI, matching DW99), serialize DSI transfers with `ctx->lock` (returning `-ENODEV` when off/in reset), clear `evt_stop` before `BIT_DPU_RUN`, use an uninterruptible 150 ms stop wait, and default `sleep_on_zero=false` (MCE keeps `dpms=On` when setting `brightness=0`; `0x28`/`0x10` now run cleanly in actual suspend).
 
 ## Upstream submission notes
 

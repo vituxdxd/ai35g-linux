@@ -12,7 +12,7 @@ Install `adb`, `zstd`, and `sha256sum` on your computer. The three expected inst
 - `asteroidos.ext4.zst`
 - `SHA256SUMS`
 
-Note: no `.zst` binaries are uploaded to GitHub Releases yet. Until they are published, build the kernel and rootfs from `patches/` and [yocto/README.md](../../yocto/README.md), then pack the boot image with `scripts/pack_k74.py`.
+Download all three files from [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (`v2026.12.29-k7.4-v136`). If you prefer to build from source, use `patches/` and [yocto/README.md](../../yocto/README.md), then pack the boot image with `scripts/pack_k74.py`.
 
 Do not follow this guide on a different watch model or board revision without verifying `/sys/class/block/mmcblk0p*/uevent` first.
 
@@ -26,7 +26,7 @@ You do not need to extract them by hand:
   - `/dev/mmcblk0p25` -> `wcnmodem.bin` (1504 KiB)
   - `/dev/mmcblk0p23` -> `gpsgl.bin` (600 KiB)
   - `/dev/mmcblk0p24` -> `gpsbd.bin` (600 KiB)
-- On every boot, `ai35g-pmsys-load.service` runs `ai35g-pmsys-load.py` (after `ai35g-wcn-init.service`), reads `pm_sys` directly from `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) before the `AVB0` footer, and loads it into CM4 IRAM at `0x50800000`. It switches `/sys/power/mem_sleep` to `deep` only after the CM4 reports ready (`cm4_sts & 2` and `sp_dslp_ena & 1`). Note: the cold-boot fix (`AON_EB1 BIT(22)` and `AON_EB2 BIT(14)`) still awaits verification after a full Power-hold reboot.
+- On every boot, `ai35g-pmsys-load.service` runs `ai35g-pmsys-load.py` (after `ai35g-wcn-init.service`), reads `pm_sys` directly from `/dev/disk/by-partlabel/pm_sys` (`mmcblk0p31`) before the `AVB0` footer, and loads it into CM4 IRAM at `0x50800000`. It sets `AON_EB1 BIT(22)` and `AON_EB2 BIT(14)` (confirmed on cold boot) and switches `/sys/power/mem_sleep` to `deep` only after the CM4 reports ready (`cm4_sts & 2` and `sp_dslp_ena & 1`).
 
 `ai35g-extract-fw.sh` never modifies source partitions and skips files that already exist under `/lib/firmware/`.
 

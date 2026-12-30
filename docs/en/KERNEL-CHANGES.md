@@ -2,7 +2,7 @@
 
 # Modifications to mainline Linux 7.4.0
 
-This document catalogs every change made on top of upstream Linux 7.4.0 (base commit `c912c0c963de`) to run on the Microwear ULTRA Ai 3 5G (`UNISOC SL8541E / SC9832E`, *sharkle*). All 27 patches and the configuration fragment (`patches/ai35g-dw99-opt.fragment`) live under `patches/`.
+This document catalogs every change made on top of upstream Linux 7.4.0 (base commit `c912c0c963de`) to run on the Microwear ULTRA Ai 3 5G (`UNISOC SL8541E / SC9832E`, *sharkle*). All 28 patches and the configuration fragment (`patches/ai35g-dw99-opt.fragment`) live under `patches/`.
 
 For mainline bugs suitable for upstream submission, see [UPSTREAM-BUGS.md](UPSTREAM-BUGS.md).
 
@@ -14,6 +14,7 @@ Patches `0001` through `0026` are standard `git format-patch` files (older subje
 git checkout c912c0c963de
 git am patches/000*.patch patches/001*.patch patches/002[0-6]*.patch
 patch -p1 < patches/0027-ai35g-deep-sleep-pmsys-and-wifi-mgmt-fix.patch
+patch -p1 < patches/0028-ai35g-fix-dpu-dsi-hang-and-apahb-reset.patch
 ```
 
 The fragment [patches/ai35g-dw99-opt.fragment](../../patches/ai35g-dw99-opt.fragment) records the `Kconfig` choices derived from comparing against the DW99 reference Linux 4.14.133 kernel.
@@ -49,6 +50,7 @@ The fragment [patches/ai35g-dw99-opt.fragment](../../patches/ai35g-dw99-opt.frag
 | 0025 | [0025-ai35g-dw99-optimizations.patch](../../patches/0025-ai35g-dw99-optimizations.patch) | `sc9832e.dtsi`, `sc9832e-ai35g.dts`, `sprd-efuse.c`, `sprd-sc9832e-cpufreq.c`, IIO | `core-pd` latencies (`100/700/2500 us`), eMMC HS400 Enhanced Strobe, read-only `sprd-efuse`, `transition_latency=500 us`, IIO caching, and `70/85/110 C` thermal trips |
 | 0026 | [0026-ai35g-thermal-em-and-null-gov-guards.patch](../../patches/0026-ai35g-thermal-em-and-null-gov-guards.patch) | `sc9832e-ai35g.dts`, `sprd-sc9832e-cpufreq.c`, `thermal_core.c`, `thermal_sysfs.c` | CPU Energy Model (`dynamic-power-coefficient = <135>`) and `tz->governor == NULL` guards |
 | 0027 | [0027-ai35g-deep-sleep-pmsys-and-wifi-mgmt-fix.patch](../../patches/0027-ai35g-deep-sleep-pmsys-and-wifi-mgmt-fix.patch) | `ai35g-sharkle-pm.c`, `ai35g_vsp_drv.c`, `ai35g_wifi.c`, DTS, `Makefile` | SharkLE `syscore` deep-sleep save/restore, `arm,no-tick-in-suspend` on `/timer`, `PD_MM_TOP` gating at VSP probe, and `wiphy->mgmt_stypes` fix |
+| 0028 | [0028-ai35g-fix-dpu-dsi-hang-and-apahb-reset.patch](../../patches/0028-ai35g-fix-dpu-dsi-hang-and-apahb-reset.patch) | `sprd_drm.c`, `sprd_dpu.{c,h}`, `sprd_dsi.{c,h}`, `panel-chipone-co5300.c`, `ai35g-sharkle-pm.c`, DTS | DRM suspend/resume (`drm_mode_config_helper_suspend`/`resume`), save/restore `AP_AHB+0x38/+0x40/+0x50` (DPHY enable `0x3`), `AP_AHB_RST` resets (`BIT(1)` DPU / `BIT(0)` DSI matching DW99), DSI mutex, `-ENODEV` guard while off, and `sleep_on_zero=false` |
 
 ## Fixes to existing mainline Linux 7.4.0 code
 
@@ -85,16 +87,17 @@ Comparing against a reference DW99 `boot.img` (same SL8541E SoC, Linux 4.14.133)
 - `Kconfig`: `CONFIG_HZ_100=y`, LZ4 `ZRAM`, `PSI`, `LRU_GEN`, `ARM64_ERRATUM_843419`, `CRYPTO_CRC32`/`CRC32C`, while disabling `THP`, `KSM`, `NUMA`, `SCHED_SMT`, `SVE`, `KEXEC`, `DEBUG_MEMORY_INIT`, `MEMTEST`, `RCU_TRACE`, and `CORESIGHT_CPU_DEBUG`.
 - Thermal: `sustainable-power = <1000>` and `70/85/110 C` trips. Patch `0026` adds `dynamic-power-coefficient = <135>` on `cpu0..cpu3` so the Energy Model registers cleanly and `power_allocator` can bind.
 
-## SharkLE deep sleep and `pm_sys` loader (`0027`)
+## SharkLE deep sleep, DPU/DSI, and `pm_sys` loader (`0027` and `0028`)
 
-Patch `0027` implements the kernel side of `mem=deep` using the register sequence derived from shipped `sml.img` (BL31 `plat/sprd/sharkle/pm.c`) and stock Linux 4.4.83 `pm-sharkle.c`:
+Patches `0027` and `0028` complete `mem=deep` suspend/resume using the register sequence derived from shipped `sml.img` (BL31 `plat/sprd/sharkle/pm.c`), stock Linux 4.4.83 `pm-sharkle.c`, and the DW99 reference `boot.img`:
 
-- `drivers/pmdomain/sprd/ai35g-sharkle-pm.c` (626 lines): registers `syscore_ops` to save/restore `AP_AHB` (including `MERGE_S0_LPC` `0x00ac` and `M*/S*_LPC`), `AP_APB`, `AP_CLK`, `AON_APB`, and `INTC` (`W1S`/`W1C` aliases for `AON_INTC_EN`). Gates `DSI`, `DISPC`, `VSP`, `GSP`, `OTG`, `DMA_PUB`, `UART1`, `MM`, and `GPU` clocks prior to `wfi`. `debug_log` defaults to `false`.
+- `drivers/pmdomain/sprd/ai35g-sharkle-pm.c`: registers `syscore_ops` to save/restore `AP_AHB` (including `0x0038`, `0x0040` DPHY enable `0x3`, `0x0050`, `MERGE_S0_LPC` `0x00ac`, and `M*/S*_LPC`), `AP_APB`, `AP_CLK`, `AON_APB`, and `INTC` (`W1S`/`W1C` aliases for `AON_INTC_EN`). Gates `DSI`, `DISPC`, `VSP`, `GSP`, `OTG`, `DMA_PUB`, `UART1`, `MM`, and `GPU` clocks prior to `wfi`. `debug_log` defaults to `false`.
+- `drivers/gpu/drm/sprd/sprd_drm.c`, `sprd_dpu.{c,h}`, `sprd_dsi.{c,h}`, and `panel-chipone-co5300.c` (`0028`): add `SYSTEM_SLEEP_PM_OPS` (`drm_mode_config_helper_suspend`/`resume`) so the panel receives `0x28`/`0x10` before `AP_SYS` power-off and DPU/DSI/DPHY PLL/CO5300 reinitialize cleanly on wake; wire `AP_AHB_RST` (`0x04 BIT(1)` DPU and `BIT(0)` DSI, matching DW99 DTS); serialize `sprd_dsi_host_transfer()` with `ctx->lock` (returning `-ENODEV` when DSI is off); clear `evt_stop` before `BIT_DPU_RUN`; switch stop wait to uninterruptible 150 ms with reset recovery; and default `sleep_on_zero=false` because MCE keeps `dpms=On` when setting `brightness=0` (sending `0x28`/`0x10` outside suspend killed TE).
 - `drivers/media/platform/sprd/ai35g_vsp_drv.c`: asserts `MASK_PD_MM_TOP_FORCE_SHUTDOWN` (`BIT(25)` at `0x402b001c`) after probe so `PD_MM_TOP` stays off until `/dev/video0` is opened.
 - `arch/arm64/boot/dts/sprd/sc9832e-ai35g.dts`: sets `arm,no-tick-in-suspend` on `/timer`. Because the 26 MHz counter halts in `deep`, this tells `rtc_resume()` to inject elapsed sleep time from `sc2721-rtc`.
-- Userspace (`yocto/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-pmsys-load.py`): reads the Cortex-M4 firmware directly from `/dev/disk/by-partlabel/pm_sys` (trimmed before `AVB0`), validates the vector table, enables `AON_EB1 BIT(22)` (`0x402e1004`) and `AON_EB2 BIT(14)` (`0x402e10b0`), resets `CM4_SYS` and `CM4_CORE`, copies 32-bit words within `0x50800000..0x5080ec00` (never reading past `0x5080ec00`, which stalls the AHB bus), and switches `/sys/power/mem_sleep` to `deep` only when `cm4_sts & 2` and `sp_dslp_ena & 1`.
+- Userspace (`yocto/meta-ai35g/recipes-core/ai35g-daemons/files/ai35g-pmsys-load.py`): reads the Cortex-M4 firmware directly from `/dev/disk/by-partlabel/pm_sys` (trimmed before `AVB0`), validates the vector table, enables `AON_EB1 BIT(22)` (`0x402e1004`) and `AON_EB2 BIT(14)` (`0x402e10b0`), resets `CM4_SYS` and `CM4_CORE`, copies 32-bit words within `0x50800000..0x5080ec00`, and switches `/sys/power/mem_sleep` to `deep` only when `cm4_sts & 2` and `sp_dslp_ena & 1`.
 
-Measured on `v133 #10`: cycle 1 after boot enters `ap_deep=+1`, `pub_deep=+1`, and `ap_lslp=+1`, restores 15 `AP_AHB` and 6 `AP_CLK` registers, and wakes on `sc2721-rtc` with `d_wall == d_rtc` (10 s == 10 s). Still open: subsequent cycles (2, 3, ...) sleep exact RTC time while `ap_deep` and `pub_deep` stay at `+0`; and the cold-boot `AON_EB1`/`AON_EB2` fix still awaits confirmation after a full Power-hold reboot.
+Measured on `v136 #13`: cold boot after Power-hold reboot loaded `pm_sys` on the first try (`sts=0x2`, `sp_dslp_ena=0x1`, `mem_sleep=deep`); 10 rapid (0.25 s) MCE blank/unblank cycles passed with zero DRM errors; and two consecutive `mem=deep` cycles hit `ap_deep=+1` (`ap_deep=2`, `pub_deep=1` on cycle 1), restoring `AP_AHB+0x40=0x3`, `DPU_SZ=0x01f6019c`, `DSI_RST=0x1`, `PHY_STATUS=0x1f02`/`0x1f12`, 16 `AP_AHB` and 6 `AP_CLK` regs, `d_wall == d_rtc` (10 s == 10 s and 2 s == 2 s), and `co5300` `0x0a=0x9c` with zero errors. Early wake after 2 s on cycle 2 and unplugged current draw remain open.
 
 ## References
 
