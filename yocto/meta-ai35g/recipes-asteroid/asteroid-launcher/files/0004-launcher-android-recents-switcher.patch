@@ -1,0 +1,806 @@
+Upstream-Status: Pending
+
+Add an Android-style Recent Apps / Task Switcher overlay to asteroid-launcher
+for ai35g: swipe up from the bottom edge to view live previews of open apps,
+swipe horizontally to browse, tap to switch, swipe a card up to terminate its
+process, or tap Clear all to close everything. Tightens BorderGestureArea edge
+margin from 10% (41 px) to 22 px so controls near the left edge remain
+clickable, and keeps open apps alive when minimizing or blanking the display.
+Also keeps MainScreen visible during ambient mode while appLayer stays hidden.
+
+--- a/src/qml/compositor/compositor.qml
++++ b/src/qml/compositor/compositor.qml
+@@ -63,12 +63,23 @@
+     Item {
+         property bool ready: false
+         id: appLayer
+-        visible: comp ? comp.appActive : false
++        visible: comp ? ((comp.appActive && !comp.displayAmbient) || recentsOverlay.showingPreviews) : false
+         z: 2
+ 
+-        opacity: (width-2*gestureArea.value)/width
+-        x: gestureArea.active &&  gestureArea.horizontal ? gestureArea.value : 0
+-        y: gestureArea.active && !gestureArea.horizontal ? gestureArea.value : 0
++        opacity: recentsOverlay.open ? 1.0 : Math.max(0.0, (width - 2 * gestureArea.value) / width)
++        x: (!recentsOverlay.open && gestureArea.active && gestureArea.horizontal) ? gestureArea.value : 0
++        y: recentsOverlay.open ? 0
++           : (bottomSwipeArea.dragging && comp && comp.appActive
++              ? -Math.min(72, bottomSwipeArea.dragDy * 0.34)
++              : (gestureArea.active && !gestureArea.horizontal ? gestureArea.value : 0))
++        scale: (!recentsOverlay.open && bottomSwipeArea.dragging && comp && comp.appActive)
++               ? (1.0 - Math.min(0.14, bottomSwipeArea.dragDy / 520.0))
++               : 1.0
++
++        Behavior on scale {
++            enabled: !bottomSwipeArea.dragging && !recentsOverlay.open
++            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
++        }
+ 
+         width: parent.width
+         height: parent.height
+@@ -100,9 +111,12 @@
+ 
+     BorderGestureArea {
+         id: gestureArea
+-        enabled: comp ? comp.appActive : false
++        enabled: comp ? (comp.appActive && !recentsOverlay.open) : false
+         z: 5
+         anchors.fill: parent
++        // Tighter bezel strip (22 px instead of 10% = 41 px) so in-app controls
++        // near the left/top edges receive taps cleanly while bezel swipes work.
++        boundary: 22
+         acceptsDown: true
+         acceptsRight: comp != null && comp.topmostWindow != null && !comp.topmostWindowRequestsGesturesDisabled
+ 
+@@ -112,7 +126,7 @@
+             swipeAnimation.stop()
+             if (gesture == "down") {
+                 Desktop.desktop.aboutToClose = true
+-            } else if(gesture == "right") {
++            } else if (gesture == "right") {
+                 Desktop.desktop.aboutToMinimize = true
+             }
+         }
+@@ -120,12 +134,9 @@
+         onGestureFinished: (gesture) => {
+             if ((gesture == "down" || gesture == "right")) {
+                 if (gestureArea.progress >= swipeThreshold) {
++                    // Minimize to home/app-launcher and keep the app alive in Recents.
+                     swipeAnimation.valueTo = inverted ? -max : max
+                     swipeAnimation.start()
+-                    var app = comp.topmostWindow
+-                    comp.topmostWindow = null
+-                    if (app && app.window)
+-                        Lipstick.compositor.closeClientForWindowId(app.window.windowId)
+                 } else {
+                     cancelAnimation.start()
+                 }
+@@ -153,14 +164,483 @@
+                 id: valueAnimation
+                 target: gestureArea
+                 property: "value"
+-                duration: 200
++                duration: 180
+                 easing.type: Easing.OutQuint
+             }
+ 
+             ScriptAction {
+-                script: comp.setCurrentWindow(null)
+-            }
+-        }
++                script: {
++                    gestureArea.value = 0
++                    comp.setCurrentWindow(null)
++                }
++            }
++        }
++    }
++
++    // Android-style bottom edge swipe-up handle to summon the Recents switcher.
++    // Inside apps: covers the bottom-center 26 px strip clear of curved corners.
++    // On home screen: only active in the bottom 22 px strip when apps are open,
++    // so swiping up higher on the watchface still opens the App Launcher.
++    Item {
++        id: bottomRecentsHandle
++        z: 7
++        anchors.bottom: parent.bottom
++        anchors.horizontalCenter: parent.horizontalCenter
++        width: comp && comp.appActive ? Math.round(parent.width * 0.68) : Math.round(parent.width * 0.50)
++        height: comp && comp.appActive ? 26 : 22
++        visible: !recentsOverlay.open && comp != null && !comp.displayBlanked
++                 && (comp.appActive || recentModel.count > 0)
++
++        Rectangle {
++            anchors.horizontalCenter: parent.horizontalCenter
++            anchors.bottom: parent.bottom
++            anchors.bottomMargin: 6
++            width: bottomSwipeArea.dragging ? 96 : 74
++            height: 4
++            radius: 2
++            color: "#FFFFFF"
++            opacity: bottomSwipeArea.dragging ? 0.90 : 0.34
++            Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
++            Behavior on opacity { NumberAnimation { duration: 120 } }
++        }
++
++        MouseArea {
++            id: bottomSwipeArea
++            anchors.fill: parent
++            property real startY: 0
++            property real dragDy: 0
++            property bool dragging: false
++
++            onPressed: (mouse) => {
++                startY = mouse.y
++                dragDy = 0
++                dragging = true
++            }
++
++            onPositionChanged: (mouse) => {
++                if (!dragging) return
++                dragDy = Math.max(0, startY - mouse.y)
++            }
++
++            onReleased: (mouse) => {
++                if (!dragging) return
++                var dy = Math.max(dragDy, startY - mouse.y)
++                dragging = false
++                dragDy = 0
++                if (dy >= 44) {
++                    recentsOverlay.openRecents()
++                }
++            }
++
++            onCanceled: {
++                dragging = false
++                dragDy = 0
++            }
++        }
++    }
++
++    // Android-style Recent Apps / Task Switcher overlay.
++    Item {
++        id: recentsOverlay
++        z: 8
++        anchors.fill: parent
++        property bool open: false
++        property bool showingPreviews: open || opacity > 0.01
++        property Item previousWindow: null
++        readonly property bool isPt: (typeof localeManager !== "undefined" ? localeManager.changesObserver.length : 0) >= 0
++                                     && Qt.locale().name.indexOf("pt") === 0
++
++        visible: open || opacity > 0.01
++        opacity: open ? 1.0 : 0.0
++        focus: open
++
++        Behavior on opacity {
++            NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
++        }
++
++        function openRecents() {
++            previousWindow = comp.topmostWindow
++            swipeAnimation.stop()
++            cancelAnimation.stop()
++            gestureArea.value = 0
++            if (recentModel.count > 0) {
++                recentsList.currentIndex = 0
++                recentsList.positionViewAtBeginning()
++            }
++            open = true
++            forceActiveFocus()
++        }
++
++        function dismiss() {
++            open = false
++            if (previousWindow && comp.hasWrapper(previousWindow)) {
++                comp.setCurrentWindow(previousWindow, true)
++            }
++            previousWindow = null
++        }
++
++        function closeToHome() {
++            previousWindow = null
++            open = false
++            comp.setCurrentWindow(null)
++            if (Desktop.panelsGrid)
++                Desktop.panelsGrid.moveTo(0, 0)
++        }
++
++        function selectApp(winId) {
++            previousWindow = null
++            open = false
++            comp.activateFromRecents(winId)
++        }
++
++        Keys.onPressed: (event) => {
++            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
++                event.accepted = true
++                dismiss()
++            }
++        }
++
++        Rectangle {
++            anchors.fill: parent
++            color: "#FF06090F"
++        }
++
++        MouseArea {
++            anchors.fill: parent
++            onClicked: recentsOverlay.dismiss()
++        }
++
++        // Top header clear of the rounded top corners.
++        Row {
++            id: recentsHeader
++            anchors.top: parent.top
++            anchors.topMargin: 20
++            anchors.horizontalCenter: parent.horizontalCenter
++            spacing: 8
++
++            Text {
++                text: recentsOverlay.isPt ? "Apps abertos" : "Recent apps"
++                color: "#F2F6FA"
++                font.pixelSize: 17
++                font.bold: true
++                anchors.verticalCenter: parent.verticalCenter
++            }
++
++            Rectangle {
++                visible: recentModel.count > 0
++                width: Math.max(24, countTxt.implicitWidth + 12)
++                height: 22
++                radius: 11
++                color: "#263344"
++                anchors.verticalCenter: parent.verticalCenter
++
++                Text {
++                    id: countTxt
++                    anchors.centerIn: parent
++                    text: recentModel.count
++                    color: "#93C5FD"
++                    font.pixelSize: 13
++                    font.bold: true
++                }
++            }
++        }
++
++        // Empty state fallback if opened with zero apps.
++        Text {
++            visible: recentModel.count === 0
++            anchors.centerIn: parent
++            text: recentsOverlay.isPt ? "Nenhum app aberto" : "No open apps"
++            color: "#94A3B8"
++            font.pixelSize: 17
++        }
++
++        // Horizontal Android-style app card carousel.
++        ListView {
++            id: recentsList
++            anchors.left: parent.left
++            anchors.right: parent.right
++            y: 54
++            height: 364
++            visible: recentModel.count > 0
++            orientation: ListView.Horizontal
++            snapMode: ListView.SnapOneItem
++            highlightRangeMode: ListView.StrictlyEnforceRange
++            preferredHighlightBegin: (width - 264) / 2
++            preferredHighlightEnd: (width + 264) / 2
++            boundsBehavior: Flickable.DragOverBounds
++            spacing: 14
++            model: recentModel
++
++            displaced: Transition {
++                NumberAnimation { properties: "x"; duration: 180; easing.type: Easing.OutCubic }
++            }
++
++            delegate: Item {
++                id: cardSlot
++                width: 264
++                height: 356
++
++                property int entryWinId: model.winId
++                property string entryTitle: model.title
++                property Item cardWrapper: comp.wrapperForId(entryWinId)
++                property bool isCurrent: comp.topmostWindow !== null && comp.topmostWindow === cardWrapper
++
++                Item {
++                    id: cardBody
++                    width: 248
++                    height: 342
++                    anchors.horizontalCenter: parent.horizontalCenter
++                    y: 4
++
++                    property real dragY: 0
++                    property bool killing: false
++
++                    transform: Translate { y: cardBody.dragY }
++                    opacity: killing ? 0.0 : Math.max(0.18, 1.0 + cardBody.dragY / 210.0)
++                    scale: cardSlot.ListView.isCurrentItem ? 1.0 : 0.91
++
++                    Behavior on scale {
++                        NumberAnimation { duration: 140; easing.type: Easing.OutQuad }
++                    }
++
++                    NumberAnimation {
++                        id: snapBackAnim
++                        target: cardBody
++                        property: "dragY"
++                        to: 0
++                        duration: 160
++                        easing.type: Easing.OutCubic
++                    }
++
++                    SequentialAnimation {
++                        id: killAnim
++                        NumberAnimation {
++                            target: cardBody
++                            property: "dragY"
++                            to: -380
++                            duration: 150
++                            easing.type: Easing.InQuad
++                        }
++                        ScriptAction {
++                            script: comp.killWindowById(cardSlot.entryWinId)
++                        }
++                    }
++
++                    // Card title bar
++                    Row {
++                        id: titleRow
++                        anchors.top: parent.top
++                        anchors.horizontalCenter: parent.horizontalCenter
++                        height: 28
++                        spacing: 7
++
++                        Rectangle {
++                            visible: cardSlot.isCurrent
++                            width: 8
++                            height: 8
++                            radius: 4
++                            color: "#34D399"
++                            anchors.verticalCenter: parent.verticalCenter
++                        }
++
++                        Text {
++                            text: cardSlot.entryTitle
++                            color: "#F8FAFC"
++                            font.pixelSize: 15
++                            font.bold: true
++                            elide: Text.ElideRight
++                            maximumLineCount: 1
++                            width: Math.min(implicitWidth, 220)
++                            anchors.verticalCenter: parent.verticalCenter
++                        }
++                    }
++
++                    // Live preview card frame
++                    Rectangle {
++                        id: previewFrame
++                        anchors.top: titleRow.bottom
++                        anchors.topMargin: 6
++                        anchors.horizontalCenter: parent.horizontalCenter
++                        width: 244
++                        height: 298
++                        radius: 10
++                        color: "#0B1018"
++                        border.width: cardBody.dragY < -55 ? 2.5 : (cardSlot.isCurrent ? 2 : 1)
++                        border.color: cardBody.dragY < -55 ? "#EF4444"
++                                      : (cardSlot.isCurrent ? "#38BDF8" : "#38FFFFFF")
++                        clip: true
++
++                        ShaderEffectSource {
++                            anchors.fill: parent
++                            anchors.margins: 4
++                            sourceItem: cardSlot.cardWrapper
++                            live: recentsOverlay.open
++                            hideSource: false
++                            smooth: true
++                            textureSize: Qt.size(236, 290)
++                        }
++
++                        // Subtle swipe-up-to-kill hint while dragging upwards
++                        Rectangle {
++                            visible: cardBody.dragY < -24
++                            anchors.top: parent.top
++                            anchors.topMargin: 12
++                            anchors.horizontalCenter: parent.horizontalCenter
++                            width: killHintTxt.implicitWidth + 24
++                            height: 28
++                            radius: 14
++                            color: cardBody.dragY < -68 ? "#E6DC2626" : "#CC1E293B"
++
++                            Text {
++                                id: killHintTxt
++                                anchors.centerIn: parent
++                                text: cardBody.dragY < -68
++                                      ? (recentsOverlay.isPt ? "Solte para fechar" : "Release to close")
++                                      : (recentsOverlay.isPt ? "Arraste p/ fechar" : "Swipe up to close")
++                                color: "#FFFFFF"
++                                font.pixelSize: 12
++                                font.bold: true
++                            }
++                        }
++                    }
++                }
++
++                // Stationary touch surface (does not translate with cardBody)
++                // Axis-locked: horizontal flick scrolls ListView, upward drag kills app, tap switches.
++                MouseArea {
++                    id: cardTouch
++                    anchors.fill: parent
++                    property real pressX: 0
++                    property real pressY: 0
++                    property bool vertLocked: false
++                    preventStealing: vertLocked
++
++                    onPressed: (mouse) => {
++                        pressX = mouse.x
++                        pressY = mouse.y
++                        vertLocked = false
++                        snapBackAnim.stop()
++                    }
++
++                    onPositionChanged: (mouse) => {
++                        if (cardBody.killing) return
++                        var dx = mouse.x - pressX
++                        var dy = mouse.y - pressY
++                        if (!vertLocked) {
++                            if (dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
++                                vertLocked = true
++                            }
++                        }
++                        if (vertLocked) {
++                            cardBody.dragY = Math.min(0, dy)
++                        }
++                    }
++
++                    onReleased: (mouse) => {
++                        if (cardBody.killing) return
++                        var dx = mouse.x - pressX
++                        var dy = mouse.y - pressY
++                        if (vertLocked) {
++                            vertLocked = false
++                            if (cardBody.dragY < -68) {
++                                cardBody.killing = true
++                                killAnim.start()
++                            } else {
++                                snapBackAnim.start()
++                            }
++                        } else if (Math.abs(dx) < 18 && Math.abs(dy) < 18) {
++                            recentsOverlay.selectApp(cardSlot.entryWinId)
++                        }
++                    }
++
++                    onCanceled: {
++                        vertLocked = false
++                        if (!cardBody.killing)
++                            snapBackAnim.start()
++                    }
++                }
++            }
++        }
++
++        // Page indicator dots when multiple apps are open.
++        Row {
++            visible: recentModel.count > 1
++            anchors.bottom: bottomActions.top
++            anchors.bottomMargin: 10
++            anchors.horizontalCenter: parent.horizontalCenter
++            spacing: 6
++
++            Repeater {
++                model: recentModel.count
++                Rectangle {
++                    width: index === recentsList.currentIndex ? 14 : 6
++                    height: 6
++                    radius: 3
++                    color: index === recentsList.currentIndex ? "#38BDF8" : "#475569"
++                    Behavior on width { NumberAnimation { duration: 120 } }
++                }
++            }
++        }
++
++        // Bottom pill actions clear of curved bottom glass corners.
++        Row {
++            id: bottomActions
++            anchors.bottom: parent.bottom
++            anchors.bottomMargin: 24
++            anchors.horizontalCenter: parent.horizontalCenter
++            spacing: 12
++
++            Rectangle {
++                width: 108
++                height: 38
++                radius: 19
++                color: homeBtnArea.pressed ? "#334155" : "#1E293B"
++                border.width: 1
++                border.color: "#33FFFFFF"
++
++                Text {
++                    anchors.centerIn: parent
++                    text: recentsOverlay.isPt ? "Início" : "Home"
++                    color: "#F8FAFC"
++                    font.pixelSize: 14
++                    font.bold: true
++                }
++
++                MouseArea {
++                    id: homeBtnArea
++                    anchors.fill: parent
++                    onClicked: recentsOverlay.closeToHome()
++                }
++            }
++
++            Rectangle {
++                visible: recentModel.count > 0
++                width: 134
++                height: 38
++                radius: 19
++                color: clearBtnArea.pressed ? "#991B1B" : "#5F1B24"
++                border.width: 1
++                border.color: "#55F87171"
++
++                Text {
++                    anchors.centerIn: parent
++                    text: recentsOverlay.isPt ? "Fechar tudo" : "Clear all"
++                    color: "#FEE2E2"
++                    font.pixelSize: 14
++                    font.bold: true
++                }
++
++                MouseArea {
++                    id: clearBtnArea
++                    anchors.fill: parent
++                    onClicked: comp.killAllWindows()
++                }
++            }
++        }
++    }
++
++    ListModel {
++        id: recentModel
+     }
+ 
+     Component {
+@@ -173,8 +653,8 @@
+         interval: 5000
+         repeat: false
+         onTriggered: {
+-            if (comp.topmostWindow && comp.topmostWindow.window)
+-                Lipstick.compositor.closeClientForWindowId(comp.topmostWindow.window.windowId)
++            // Keep open applications alive across screen-off / deep sleep;
++            // only enable ambient watchface updates when configured.
+             Lipstick.compositor.setAmbientUpdatesEnabled(true)
+         }
+     }
+@@ -204,28 +684,145 @@
+         // The application window that was most recently topmost
+         property Item topmostApplicationWindow
+ 
++        // Map of String(windowId) -> WindowWrapperBase Item for all open apps
++        property var wrappersById: ({})
++
+         readonly property bool topmostWindowRequestsGesturesDisabled: topmostWindow && topmostWindow.window
+                                                                       && topmostWindow.window.overridesSystemGestures
+ 
++        function wrapperForId(winId) {
++            var w = wrappersById[String(winId)]
++            return w ? w : null
++        }
++
++        function hasWrapper(item) {
++            if (!item) return false
++            for (var k in wrappersById) {
++                if (wrappersById[k] === item) return true
++            }
++            return false
++        }
++
++        function friendlyTitle(window) {
++            var raw = (window && window.title) ? String(window.title).trim() : ""
++            if (raw.length === 0)
++                return recentsOverlay.isPt ? "Aplicativo" : "App"
++            var clean = raw.replace(/^asteroid-/, "")
++            var low = clean.toLowerCase()
++            if (recentsOverlay.isPt) {
++                if (low === "settings") return "Configurações"
++                if (low === "stopwatch") return "Cronômetro"
++                if (low === "timer") return "Temporizador"
++                if (low === "alarmclock" || low === "alarm clock") return "Alarme"
++                if (low === "calculator") return "Calculadora"
++                if (low === "calendar" || low === "agenda") return "Calendário"
++                if (low === "weather") return "Clima"
++                if (low === "music") return "Música"
++                if (low === "flashlight") return "Lanterna"
++                if (low === "compass") return "Bússola"
++                if (low === "hrm" || low === "heartrate") return "Batimentos"
++            }
++            return clean.charAt(0).toUpperCase() + clean.slice(1)
++        }
++
++        function findRecentIndex(winId) {
++            for (var i = 0; i < recentModel.count; i++) {
++                if (recentModel.get(i).winId === winId)
++                    return i
++            }
++            return -1
++        }
++
++        function promoteInRecents(winId) {
++            var idx = findRecentIndex(winId)
++            if (idx > 0)
++                recentModel.move(idx, 0, 1)
++        }
++
++        function updateWindowTitle(window) {
++            if (!window) return
++            var idx = findRecentIndex(window.windowId)
++            if (idx >= 0)
++                recentModel.setProperty(idx, "title", friendlyTitle(window))
++        }
++
++        function removeFromRecents(winId) {
++            var idx = findRecentIndex(winId)
++            if (idx >= 0)
++                recentModel.remove(idx)
++            delete wrappersById[String(winId)]
++        }
++
++        function activateFromRecents(winId) {
++            var w = wrapperForId(winId)
++            if (!w) return
++            promoteInRecents(winId)
++            gestureArea.value = 0
++            w.x = 0
++            w.opacity = 1
++            appLayer.ready = true
++            setCurrentWindow(w, true)
++        }
++
++        function killWindowById(winId) {
++            var winObj = comp.windowForId(winId)
++            var w = wrapperForId(winId)
++            removeFromRecents(winId)
++            if (comp.topmostWindow === w)
++                setCurrentWindow(null)
++            if (comp.topmostApplicationWindow === w)
++                comp.topmostApplicationWindow = null
++            if (winObj) {
++                Lipstick.compositor.closeClientForWindowId(winId)
++                if (winObj.processId > 0)
++                    winObj.terminateProcess(1500)
++            }
++            if (recentsOverlay.open && recentModel.count === 0)
++                recentsOverlay.closeToHome()
++        }
++
++        function killAllWindows() {
++            var ids = []
++            for (var i = 0; i < recentModel.count; i++)
++                ids.push(recentModel.get(i).winId)
++            for (var j = 0; j < ids.length; j++)
++                killWindowById(ids[j])
++            recentsOverlay.closeToHome()
++        }
++
+         function windowToFront(winId) {
+             var o = comp.windowForId(winId)
+-            setCurrentWindow(o ? o.userData : null)
++            if (o && o.userData) {
++                promoteInRecents(winId)
++                recentsOverlay.open = false
++                setCurrentWindow(o.userData)
++            } else {
++                setCurrentWindow(null)
++            }
+         }
+ 
+         function setCurrentWindow(w, skipAnimation) {
+             topmostWindow = w; // null => the home screen is shown
+ 
+             if (topmostWindow != null) {
+-                if (topmostApplicationWindow && topmostApplicationWindow != topmostWindow)
+-                    topmostApplicationWindow.visible = false
+                 topmostApplicationWindow = topmostWindow
+-                topmostApplicationWindow.visible = true
+-                if (!skipAnimation) topmostApplicationWindow.animateIn()
+-                w.window.takeFocus()
+-            }
+-        }
+-
+-        onDisplayOff: delayTimer.start()
++                topmostApplicationWindow.x = 0
++                if (!skipAnimation) {
++                    topmostApplicationWindow.animateIn()
++                } else {
++                    topmostApplicationWindow.opacity = 1
++                    appLayer.ready = true
++                }
++                if (w.window)
++                    w.window.takeFocus()
++            }
++        }
++
++        onDisplayOff: {
++            if (recentsOverlay.open)
++                recentsOverlay.open = false
++            delayTimer.start()
++        }
+         onDisplayAboutToBeOn: delayTimer.stop()
+ 
+         onWindowAdded: (window) => {
+@@ -237,13 +834,30 @@
+             window.userData = w
+ 
+             if (!isDialogWindow) {
+-                if (topmostApplicationWindow != null) {
+-                    Lipstick.compositor.closeClientForWindowId(topmostApplicationWindow.window.windowId)
+-                }
++                wrappersById[String(window.windowId)] = w
++                recentModel.insert(0, {
++                    winId: window.windowId,
++                    pid: window.processId,
++                    title: friendlyTitle(window)
++                })
++                window.titleChanged.connect(function() {
++                    comp.updateWindowTitle(window)
++                })
++                w.visible = Qt.binding(function() {
++                    return comp.topmostWindow === w || recentsOverlay.showingPreviews
++                })
++                w.enabled = Qt.binding(function() {
++                    return comp.topmostWindow === w && !recentsOverlay.open
++                })
++                w.z = Qt.binding(function() {
++                    return comp.topmostWindow === w ? 2 : 1
++                })
+                 appLayer.ready = false
+                 w.smoothBorders = Qt.binding(function() {
+                     return gestureArea.active || appLayer.opacity < 1.0 || !appLayer.ready
+                 })
++                recentsOverlay.open = false
++                gestureArea.value = 0
+                 w.x = width
+                 w.moveInAnim.start()
+                 cancelAnimation.start()
+@@ -255,11 +869,18 @@
+ 
+         onWindowRemoved: (window) => {
+             var w = window.userData;
++            var id = window.windowId;
++            removeFromRecents(id)
+             if (comp.topmostWindow == w)
+                 setCurrentWindow(null); // reveal the home screen underneath
++            if (comp.topmostApplicationWindow == w)
++                comp.topmostApplicationWindow = null
+ 
+             if (window.userData)
+                 window.userData.destroy()
++
++            if (recentsOverlay.open && recentModel.count === 0)
++                recentsOverlay.closeToHome()
+         }
+     }
+ 
+@@ -268,7 +889,7 @@
+     // again on every frame the system draws, it is rendered once into a
+     // texture that every later frame simply blits.
+     ShaderEffectSource {
+-        z: 6
++        z: 9
+         anchors.fill: parent
+         visible: DeviceSpecs.hasRoundScreen
+         live: false
+
+--- a/src/qml/MainScreen.qml
++++ b/src/qml/MainScreen.qml
+@@ -13,7 +13,7 @@
+     width: Dims.w(100)
+     height: Dims.h(100)
+     z: splash.visible ? 10 : 0
+-    visible: Lipstick.compositor.homeActive || aboutToOpen || aboutToClose || aboutToMinimize
++    visible: Lipstick.compositor.homeActive || Lipstick.compositor.displayAmbient || aboutToOpen || aboutToClose || aboutToMinimize
+     enabled: visible
+     signal watchfaceReloadRequested()
+     AppLauncherBackground { id: alb }

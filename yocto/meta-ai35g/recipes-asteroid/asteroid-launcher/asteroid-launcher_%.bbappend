@@ -3,6 +3,7 @@ SRC_URI += " \
     file://0001-watchface-clamp-chargecolor-index.patch \
     file://0002-ai35g-enable-drm-ambient-mode.patch \
     file://0003-launcher-double-tap-clock-sleep.patch \
+    file://0004-launcher-android-recents-switcher.patch \
     file://10-libinput-only.conf \
     file://20-wants-booster.conf \
 "
