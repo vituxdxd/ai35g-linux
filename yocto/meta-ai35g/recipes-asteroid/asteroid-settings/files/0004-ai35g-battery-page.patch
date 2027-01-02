@@ -1,0 +1,537 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 127b351..4af8984 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -47,6 +47,9 @@ asteroid_app_qml_module(asteroid-settings
+ 	qml/TimezonePage.qml
+ 	qml/BluetoothPage.qml
+ 	qml/DisplayPage.qml
++	qml/BatteryPage.qml
++	qml/BatterySwitchRow.qml
++	qml/BatteryChoiceRow.qml
+ 	qml/SoundPage.qml
+ 	qml/NightstandPage.qml
+ 	qml/NightstandWatchfacePage.qml
+diff --git a/src/qml/BatteryChoiceRow.qml b/src/qml/BatteryChoiceRow.qml
+new file mode 100644
+index 0000000..a69d874
+--- /dev/null
++++ b/src/qml/BatteryChoiceRow.qml
+@@ -0,0 +1,66 @@
++import QtQuick
++import org.asteroid.controls
++import org.asteroid.utils
++
++ListRow {
++    id: root
++    property string title: ""
++    property string description: ""
++    property var valueArray: []
++    property string currentValue: ""
++    signal valueChanged(string value)
++
++    opacity: enabled ? 1.0 : 0.45
++    rowMargin: Dims.w(10)
++    actionSlotPadding: Dims.l(2)
++    iconSize: Dims.h(16)
++    highlightBarEnabled: enabled
++    height: Math.max(Dims.h(14.5), contentColumn.implicitHeight + Dims.h(3))
++
++    onClicked: {
++        if (!enabled || !valueArray || valueArray.length === 0)
++            return
++        var i = valueArray.indexOf(currentValue)
++        root.valueChanged(valueArray[(i + 1) % valueArray.length])
++    }
++
++    actionComponent: Item {
++        Label {
++            anchors.centerIn: parent
++            width: parent.width
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++            font {
++                pixelSize: Dims.l(5.3)
++                family: "Noto Sans SemiCondensed"
++                bold: true
++            }
++            wrapMode: Text.Wrap
++            text: root.currentValue
++        }
++    }
++
++    Column {
++        id: contentColumn
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.verticalCenter: parent.verticalCenter
++        spacing: Dims.l(0.8)
++
++        Label {
++            width: parent.width
++            text: root.title
++            font.pixelSize: Dims.l(5.2)
++            wrapMode: Text.Wrap
++        }
++        Label {
++            width: parent.width
++            visible: text.length > 0
++            text: root.description
++            color: "#99FFFFFF"
++            font.pixelSize: Dims.l(3.55)
++            lineHeight: 1.05
++            wrapMode: Text.Wrap
++        }
++    }
++}
+diff --git a/src/qml/BatteryPage.qml b/src/qml/BatteryPage.qml
+new file mode 100644
+index 0000000..9ea2697
+--- /dev/null
++++ b/src/qml/BatteryPage.qml
+@@ -0,0 +1,343 @@
++import QtQuick
++import org.asteroid.controls
++import org.asteroid.utils
++import org.asteroid.settings
++import Nemo.Configuration
++import Nemo.Mce
++import Connman
++
++Item {
++    property int depth
++    property var pop
++    property bool isPt: Qt.locale().name.startsWith("pt")
++    property string rowHeight: Dims.h(18)
++
++    TapToWake { id: tapToWake }
++    TiltToWake { id: tiltToWake }
++    DisplaySettings { id: displaySettings }
++    MceChargerType { id: mceChargerType }
++    NetworkTechnology { id: wifiTechnology; path: "/net/connman/technology/wifi" }
++    BluetoothStatus { id: bluetoothStatus }
++
++    ConfigurationValue {
++        id: alwaysOnDisplay
++        key: "/org/asteroidos/settings/always-on-display"
++        defaultValue: true
++    }
++    ConfigurationValue {
++        id: autoScreenOff
++        key: "/org/asteroidos/settings/auto-screen-off"
++        defaultValue: true
++    }
++    ConfigurationValue {
++        id: screenTimeout
++        key: "/org/asteroidos/settings/screen-timeout"
++        defaultValue: 15
++    }
++    ConfigurationValue {
++        id: animatedBackground
++        key: "/org/asteroidos/settings/ai35g-animated-background"
++        defaultValue: false
++    }
++    ConfigurationValue {
++        id: closeAppsOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++    ConfigurationValue {
++        id: powerProfile
++        key: "/org/asteroidos/settings/ai35g-power-profile"
++        defaultValue: "balanced"
++    }
++    ConfigurationValue {
++        id: hapticFeedback
++        key: "/desktop/asteroid/vibration"
++        defaultValue: true
++    }
++    ConfigurationValue {
++        id: nightstandEnabled
++        key: "/desktop/asteroid/nightstand/enabled"
++        defaultValue: true
++    }
++
++    property var profileLabels: isPt
++        ? ["Padrão", "Turbo", "Eco"]
++        : ["Normal", "Turbo", "Eco"]
++    property var profileValues: ["balanced", "performance", "battery"]
++    property var timeoutLabels: ["15 s", "30 s", "1 min", "2 min", "5 min"]
++    property var timeoutValues: [15, 30, 60, 120, 300]
++
++    function setAod(enabled) {
++        if (alwaysOnDisplay.value === enabled)
++            return
++        alwaysOnDisplay.value = enabled
++        if (!nightstandEnabled.value || mceChargerType.type === MceChargerType.None)
++            displaySettings.lowPowerModeEnabled = enabled
++    }
++
++    Flickable {
++        anchors.fill: parent
++        contentHeight: contentColumn.implicitHeight
++        boundsBehavior: Flickable.DragOverBounds
++        flickableDirection: Flickable.VerticalFlick
++
++        Column {
++            id: contentColumn
++            anchors.fill: parent
++
++            Item { width: parent.width; height: Dims.h(21) }
++
++            Label {
++                width: parent.width - Dims.l(16)
++                anchors.horizontalCenter: parent.horizontalCenter
++                text: isPt
++                    ? "O que consome mais bateria, com padrões recomendados. Toque para alterar."
++                    : "What drains the battery most, with recommended defaults. Tap to change."
++                color: "#B3FFFFFF"
++                font.pixelSize: Dims.l(4.2)
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++
++            Item { width: parent.width; height: Dims.h(3) }
++
++            Label {
++                anchors.left: parent.left
++                anchors.leftMargin: Dims.w(10)
++                text: isPt ? "TELA" : "DISPLAY"
++                color: "#99FFFFFF"
++                font { pixelSize: Dims.l(3.8); bold: true }
++            }
++            Item { width: parent.width; height: Dims.h(1.5) }
++
++            BatterySwitchRow {
++                width: parent.width
++                title: isPt ? "Tela sempre ativa (AOD)" : "Always-on display (AOD)"
++                description: isPt
++                    ? "Alto consumo. Mantém o relógio visível com a tela em baixo consumo; o agendamento fica em Tela."
++                    : "High drain. Keeps the watch face visible in low-power mode; scheduling stays under Display."
++                checked: alwaysOnDisplay.value
++                onToggleRequested: (value) => setAod(value)
++            }
++            RowSeparator {}
++
++            BatterySwitchRow {
++                width: parent.width
++                title: isPt ? "Apagar tela automaticamente" : "Auto screen off"
++                description: isPt
++                    ? "Apaga a tela sozinha depois do tempo escolhido. Desligar mantém a tela acesa até apagar manualmente."
++                    : "Turns the screen off after the chosen timeout. Disabling keeps it on until you turn it off manually."
++                checked: autoScreenOff.value
++                onToggleRequested: (value) => {
++                    if (autoScreenOff.value !== value)
++                        autoScreenOff.value = value
++                }
++            }
++            RowSeparator {}
++
++            BatteryChoiceRow {
++                width: parent.width
++                title: isPt ? "Tempo de tela" : "Screen timeout"
++                description: isPt
++                    ? "Quanto tempo a tela fica acesa sem toque. 15 s é o valor recomendado."
++                    : "How long the screen stays on without touch. 15 s is the recommended value."
++                enabled: autoScreenOff.value
++                valueArray: timeoutLabels
++                currentValue: timeoutLabels[timeoutValues.indexOf(Math.round(Number(screenTimeout.value)))] || timeoutLabels[0]
++                onValueChanged: (value) => {
++                    var v = timeoutValues[timeoutLabels.indexOf(value)]
++                    if (v !== undefined && Math.round(Number(screenTimeout.value)) !== v)
++                        screenTimeout.value = v
++                }
++            }
++            RowSeparator {}
++
++            Item {
++                width: parent.width
++                height: brightnessColumn.implicitHeight + Dims.h(2)
++
++                Column {
++                    id: brightnessColumn
++                    width: parent.width
++                    anchors.verticalCenter: parent.verticalCenter
++
++                    Label {
++                        width: parent.width
++                        height: Dims.l(8)
++                        text: isPt ? "Brilho da tela" : "Screen brightness"
++                        font.pixelSize: Dims.l(5.2)
++                        verticalAlignment: Text.AlignBottom
++                        horizontalAlignment: Text.AlignHCenter
++                    }
++                    IntSelector {
++                        width: parent.width
++                        height: rowHeight
++                        stepSize: 10
++                        min: 10
++                        value: displaySettings.brightness
++                        onValueChanged: displaySettings.brightness = value
++                    }
++                    Label {
++                        width: parent.width - Dims.l(20)
++                        anchors.horizontalCenter: parent.horizontalCenter
++                        text: isPt
++                            ? "Brilho menor reduz o consumo do painel AMOLED."
++                            : "Lower brightness reduces AMOLED panel power draw."
++                        color: "#99FFFFFF"
++                        font.pixelSize: Dims.l(3.55)
++                        horizontalAlignment: Text.AlignHCenter
++                        wrapMode: Text.Wrap
++                    }
++                }
++            }
++            RowSeparator {}
++
++            BatterySwitchRow {
++                width: parent.width
++                title: isPt ? "Toque para acordar" : "Tap-to-wake"
++                description: isPt
++                    ? "O touch continua escutando com a tela apagada para acordar com toques. Desligar economiza bateria."
++                    : "The touch panel keeps listening while off so taps wake the screen. Turning it off saves power."
++                checked: tapToWake.enabled
++                onToggleRequested: (value) => tapToWake.enabled = value
++            }
++            RowSeparator { visible: tiltToWake.available }
++
++            BatterySwitchRow {
++                width: parent.width
++                visible: tiltToWake.available
++                title: isPt ? "Inclinar para acordar" : "Tilt-to-wake"
++                description: isPt
++                    ? "Usa o acelerômetro para acordar a tela quando você ergue o pulso."
++                    : "Uses the accelerometer to wake the screen when you raise your wrist."
++                checked: tiltToWake.enabled
++                onToggleRequested: (value) => tiltToWake.enabled = value
++            }
++            RowSeparator { visible: tiltToWake.available }
++
++            Item { width: parent.width; height: Dims.h(3) }
++            Label {
++                anchors.left: parent.left
++                anchors.leftMargin: Dims.w(10)
++                text: isPt ? "CONEXÕES" : "CONNECTIONS"
++                color: "#99FFFFFF"
++                font { pixelSize: Dims.l(3.8); bold: true }
++            }
++            Item { width: parent.width; height: Dims.h(1.5) }
++
++            BatterySwitchRow {
++                width: parent.width
++                title: "Wi-Fi"
++                description: isPt
++                    ? "Alto consumo. Mantém o Wi-Fi ligado para redes e atualizações. Desligue se não estiver usando."
++                    : "High drain. Keeps Wi-Fi on for networks and updates. Turn it off when not in use."
++                checked: wifiTechnology.powered
++                onToggleRequested: (value) => {
++                    if (wifiTechnology.powered !== value)
++                        wifiTechnology.powered = value
++                }
++            }
++            RowSeparator {}
++
++            BatterySwitchRow {
++                width: parent.width
++                title: "Bluetooth"
++                description: isPt
++                    ? "Consumo moderado. Mantém o Bluetooth ativo para sincronização e fones. Desligar interrompe a conexão."
++                    : "Moderate drain. Keeps Bluetooth on for sync and headphones. Turning it off drops the connection."
++                checked: bluetoothStatus.powered
++                onToggleRequested: (value) => {
++                    if (bluetoothStatus.powered !== value)
++                        bluetoothStatus.powered = value
++                }
++            }
++            RowSeparator {}
++
++            Item { width: parent.width; height: Dims.h(3) }
++            Label {
++                anchors.left: parent.left
++                anchors.leftMargin: Dims.w(10)
++                text: isPt ? "SISTEMA" : "SYSTEM"
++                color: "#99FFFFFF"
++                font { pixelSize: Dims.l(3.8); bold: true }
++            }
++            Item { width: parent.width; height: Dims.h(1.5) }
++
++            BatteryChoiceRow {
++                width: parent.width
++                title: isPt ? "Perfil de energia" : "Power profile"
++                description: isPt
++                    ? "Padrão equilibra consumo e resposta; Turbo mantém CPU e GPU no máximo; Eco limita os dois."
++                    : "Normal balances power and speed; Turbo keeps CPU and GPU at max; Eco caps both."
++                valueArray: profileLabels
++                currentValue: profileLabels[profileValues.indexOf(String(powerProfile.value))] || profileLabels[0]
++                onValueChanged: (value) => {
++                    var v = profileValues[profileLabels.indexOf(value)]
++                    if (v !== undefined && String(powerProfile.value) !== v)
++                        powerProfile.value = v
++                }
++            }
++            RowSeparator {}
++
++            BatterySwitchRow {
++                width: parent.width
++                title: isPt ? "Fundo animado" : "Animated background"
++                description: isPt
++                    ? "Alto consumo. Anima o fundo continuamente com a GPU; desligado deixa o fundo parado."
++                    : "High drain. Continuously animates the background on the GPU; off keeps it static."
++                checked: animatedBackground.value
++                onToggleRequested: (value) => {
++                    if (animatedBackground.value !== value)
++                        animatedBackground.value = value
++                }
++            }
++            RowSeparator {}
++
++            BatterySwitchRow {
++                width: parent.width
++                title: isPt ? "Vibração ao tocar" : "Haptic feedback"
++                description: isPt
++                    ? "Resposta tátil nos toques e no teclado. Desligar reduz um pouco o consumo."
++                    : "Haptic response on taps and keyboard. Turning it off saves a little power."
++                checked: hapticFeedback.value
++                onToggleRequested: (value) => {
++                    if (hapticFeedback.value !== value)
++                        hapticFeedback.value = value
++                }
++            }
++            RowSeparator {}
++
++            BatterySwitchRow {
++                width: parent.width
++                title: isPt ? "Fechar apps ao apagar" : "Close apps on screen off"
++                description: isPt
++                    ? "Encerra os apps quando a tela apaga, liberando RAM. Os apps abrem do início na próxima vez."
++                    : "Closes apps when the screen goes off and frees RAM. Apps start from scratch next time."
++                checked: closeAppsOnSleep.value
++                onToggleRequested: (value) => {
++                    if (closeAppsOnSleep.value !== value)
++                        closeAppsOnSleep.value = value
++                }
++            }
++
++            Item { width: parent.width; height: Dims.h(3) }
++            Label {
++                width: parent.width - Dims.l(16)
++                anchors.horizontalCenter: parent.horizontalCenter
++                text: isPt
++                    ? "O modem celular já fica desligado por padrão. Desligar opções reduz o consumo, mas pode afetar conveniência e conexão."
++                    : "The cellular modem is already off by default. Turning options off saves power but can affect convenience and connectivity."
++                color: "#80FFFFFF"
++                font.pixelSize: Dims.l(3.4)
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++            Item { width: parent.width; height: Dims.l(15) }
++        }
++    }
++
++    PageHeader {
++        id: title
++        text: isPt ? "Economia de bateria" : "Battery saver"
++    }
++}
+diff --git a/src/qml/BatterySwitchRow.qml b/src/qml/BatterySwitchRow.qml
+new file mode 100644
+index 0000000..5f8ed7f
+--- /dev/null
++++ b/src/qml/BatterySwitchRow.qml
+@@ -0,0 +1,60 @@
++import QtQuick
++import org.asteroid.controls
++import org.asteroid.utils
++
++ListRow {
++    id: root
++    property string title: ""
++    property string description: ""
++    property bool checked: false
++    property bool available: true
++    signal toggleRequested(bool value)
++
++    enabled: available
++    opacity: available ? 1.0 : 0.45
++    rowMargin: Dims.w(10)
++    actionSlotPadding: Dims.l(2)
++    iconSize: Dims.l(14)
++    highlightBarEnabled: available
++    height: Math.max(Dims.h(14.5), contentColumn.implicitHeight + Dims.h(3))
++
++    onClicked: {
++        if (!root.available)
++            return
++        root.toggleRequested(!root.checked)
++    }
++
++    actionComponent: Item {
++        Switch {
++            anchors.centerIn: parent
++            width: root.iconSize
++            height: root.iconSize
++            checked: root.checked
++            enabled: root.available
++        }
++    }
++
++    Column {
++        id: contentColumn
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.verticalCenter: parent.verticalCenter
++        spacing: Dims.l(0.8)
++
++        Label {
++            width: parent.width
++            text: root.title
++            font.pixelSize: Dims.l(5.2)
++            wrapMode: Text.Wrap
++        }
++        Label {
++            width: parent.width
++            visible: text.length > 0
++            text: root.description
++            color: "#99FFFFFF"
++            font.pixelSize: Dims.l(3.55)
++            lineHeight: 1.05
++            wrapMode: Text.Wrap
++        }
++    }
++}
+diff --git a/src/qml/main.qml b/src/qml/main.qml
+index 23791bc..fa3f562 100644
+--- a/src/qml/main.qml
++++ b/src/qml/main.qml
+@@ -47,6 +47,7 @@ Application {
+     Component { id: bluetoothLayer;             BluetoothPage  { } }
+     Component { id: wifiLayer;                  WiFiPage       { } }
+     Component { id: displayLayer;               DisplayPage    { } }
++    Component { id: batteryLayer;              BatteryPage    { } }
+     Component { id: soundLayer;                 SoundPage      { } }
+     Component { id: nightstandLayer;            NightstandPage { } }
+     Component { id: nightstandWatchfaceLayer;   NightstandWatchfacePage { } }
+@@ -87,15 +88,21 @@ Application {
+                     iconName: "ios-display-outline"
+                     onClicked: layerStack.push(displayLayer)
+                 }
++                ListItem {
++                    //% "Battery saver"
++                    title: Qt.locale().name.indexOf("pt") === 0 ? "Bateria" : "Battery"
++                    iconName: "ios-battery-full"
++                    onClicked: layerStack.push(batteryLayer)
++                }
+                 ListItem {
+                     //% "Nightstand"
+-                    title: qsTrId("id-nightstand-page")
++                    title: Qt.locale().name.indexOf("pt") === 0 ? "Modo noturno" : qsTrId("id-nightstand-page")
+                     iconName: "ios-moon-outline"
+                     onClicked: layerStack.push(nightstandLayer)
+                 }
+                 ListItem {
+                     //% "Quick Panel"
+-                    title: qsTrId("id-quickpanel-page")
++                    title: Qt.locale().name.indexOf("pt") === 0 ? "Painel rápido" : qsTrId("id-quickpanel-page")
+                     iconName: options.value.batteryBottom ? "ios-quickpanel-batterybottom" : "ios-quickpanel-batterytop"
+                     onClicked: layerStack.push(quickPanelLayer)
+                 }
