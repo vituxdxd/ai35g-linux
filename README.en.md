@@ -44,7 +44,7 @@ The watch currently runs kernel `v138 #15`, built from the 30 patches in this re
 - ZapFast (`v0.23.0-ai35g.1`) and Muse Watch (with mascot launcher icon) are now bundled in the clean release image with no personal data or credentials.
  - The animated `FlatMesh` background redrew the screen around 11 times per second in the launcher and every Qt app, causing continuous GPU load and visual jank. It now starts static and can be enabled in Settings > Battery. With the background static, idle launcher and app GPU IRQs dropped to zero.
  - New Settings > Battery page, titled "Battery saver": collects the biggest power drains and gives each option a one-line explanation. It controls Wi-Fi, Bluetooth, always-on display (AOD), auto screen off with a 15 s to 5 min timeout, brightness, tap and tilt to wake (when available), animated background, haptics, close apps on screen off, and power profile (Normal, Turbo, Eco, applied by `ai35g-powerd`). Defaults stay at normal system use; turning off unused features saves more battery. The cellular modem stays off by default. The PT-BR menu also replaces the clipped "Modo criado-mudo" label with "Modo noturno" and translates "Quick Panel" to "Painel rápido".
- - `ai35g-top` and `ai35g-updates` stop polling and repainting when their window leaves the foreground. They ask the compositor over D-Bus which process is on top and resume as soon as the app is reopened.
+ - `ai35g-top`, `ai35g-updates`, and `muse-watch-ui` stop polling and repainting when their window leaves the foreground. They ask the compositor over D-Bus which process is on top and resume as soon as the app is reopened.
 - `systemd-networkd-wait-online.service` is masked on the watch and in the `ai35g-daemons` recipe, since ConnMan handles networking and the service only delayed boot. Systemd unit files copied onto the watch now also use 0644 permissions.
  - Our own apps Monitor (`ai35g-top`), MPV Player (`ai35g-media`), Updates (`ai35g-updates`), and Muse were redesigned to match AsteroidOS: native FlatMesh background with each app's palette, `PageHeader` header, white Noto Sans/SemiCondensed text, translucent circular discs, thin separators, and buttons without navy/indigo cards. Launcher shortcut colors were aligned as well. Each app keeps its original features, and touch drag scrolling was fixed in Muse and in the scrollable Update texts.
 
@@ -98,11 +98,11 @@ The release published under [Releases](https://github.com/vituxdxd/ai35g-linux/r
 | File | Size | SHA-256 |
 |---|---|---|
 | `asteroid-boot.img.zst` | 12,251,181 bytes | `c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6` |
-| `asteroidos.ext4.zst` | 267,140,063 bytes | `29e6b7c67e534ac10b7910ccd5bb333fc772a19c8465311fc3d86a0db6f3f03d` |
+| `asteroidos.ext4.zst` | 267,158,725 bytes | `8c029d92ce414f2510bff4f50f1f695ca6d082504b85824478b1405da4ff0936` |
 
 Uncompressed image hashes:
 - `asteroid-boot.img` (`v138 #15`, 36,700,160 bytes): `0d539aa6f56c1275928a20504c2381c62987f11e9b3d01bf41ddde03cbc93385`
-- `asteroidos.ext4` (1,610,612,736 bytes): `713085c0f5767ea23216ff07a5f204fcb4709166e60e845ea9d64e07b9f8bf00`
+- `asteroidos.ext4` (1,610,612,736 bytes): `2fab9b3f70203156a8da443d6c9b2dc682d4a4daa557d9cc97fce113c1d72432`
 
 ## Repository layout
 

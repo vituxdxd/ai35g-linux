@@ -44,7 +44,7 @@ O kernel rodando hoje no relógio é o `v138 #15`, construído com os 30 patches
 - ZapFast (`v0.23.0-ai35g.1`) e Muse Watch (com ícone do mascote no lançador) agora já vêm incluídos na imagem de release pronta para uso, sem dados pessoais nem credenciais.
  - O fundo animado `FlatMesh` redesenhava a tela umas 11 vezes por segundo no launcher e em todo app Qt, o que gerava uso contínuo de GPU e travamentos visuais. Agora ele inicia parado e pode ser ligado em Configurações > Bateria. Com o fundo parado, launcher e apps deixaram de gerar IRQs de GPU em repouso.
  - Nova página Configurações > Bateria, com o título "Economia de bateria": reúne as opções que mais consomem e explica em uma linha o que cada uma faz. Dá para controlar Wi-Fi, Bluetooth, tela sempre ativa (AOD), apagar tela automático com tempo de 15 s a 5 min, brilho, toque e inclinação para acordar (quando disponível), fundo animado, vibração ao tocar, fechar apps ao apagar e perfil de energia (Padrão, Turbo e Eco, aplicado pelo `ai35g-powerd`). Os valores padrão continuam sendo os do uso normal do sistema; quem quiser mais autonomia desliga o que não usa. O modem celular já fica desligado por padrão. O menu em PT-BR também trocou o rótulo cortado "Modo criado-mudo" por "Modo noturno" e traduziu "Quick Panel" para "Painel rápido".
- - `ai35g-top` e `ai35g-updates` param de consultar dados e redesenhar quando a janela sai do primeiro plano. Eles perguntam ao compositor por D-Bus qual processo está na frente e retomam a atualização assim que o app é reaberto.
+ - `ai35g-top`, `ai35g-updates` e `muse-watch-ui` param de consultar dados e redesenhar quando a janela sai do primeiro plano. Eles perguntam ao compositor por D-Bus qual processo está na frente e retomam a atualização assim que o app é reaberto.
 - `systemd-networkd-wait-online.service` ficou mascarado no relógio e na receita `ai35g-daemons`, porque a rede é gerenciada pelo ConnMan e o serviço só atrasava o boot. Arquivos systemd gravados fora do pacote também voltaram para permissão 644.
  - Os apps próprios Monitor (`ai35g-top`), MPV Player (`ai35g-media`), Atualizações (`ai35g-updates`) e Muse foram redesenhados no visual do AsteroidOS: fundo FlatMesh nativo com a paleta de cada app, cabeçalho `PageHeader`, texto branco em Noto Sans/SemiCondensed, discos circulares translúcidos, separadores finos e botões sem cartões navy/índigo. As cores dos atalhos no lançador também foram alinhadas. As funções de cada app foram mantidas, e a rolagem por arrasto foi corrigida no Muse e nos textos roláveis do Atualizações.
 
@@ -101,11 +101,11 @@ A release publicada na aba [Releases](https://github.com/vituxdxd/ai35g-linux/re
 | Arquivo | Tamanho | SHA-256 |
 |---|---|---|
 | `asteroid-boot.img.zst` | 12.251.181 bytes | `c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6` |
-| `asteroidos.ext4.zst` | 267.140.063 bytes | `29e6b7c67e534ac10b7910ccd5bb333fc772a19c8465311fc3d86a0db6f3f03d` |
+| `asteroidos.ext4.zst` | 267.158.725 bytes | `8c029d92ce414f2510bff4f50f1f695ca6d082504b85824478b1405da4ff0936` |
 
 Hashes das imagens descompactadas:
 - `asteroid-boot.img` (`v138 #15`, 36.700.160 bytes): `0d539aa6f56c1275928a20504c2381c62987f11e9b3d01bf41ddde03cbc93385`
-- `asteroidos.ext4` (1.610.612.736 bytes): `713085c0f5767ea23216ff07a5f204fcb4709166e60e845ea9d64e07b9f8bf00`
+- `asteroidos.ext4` (1.610.612.736 bytes): `2fab9b3f70203156a8da443d6c9b2dc682d4a4daa557d9cc97fce113c1d72432`
 
 ## Estrutura do repositório
 

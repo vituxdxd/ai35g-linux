@@ -4,7 +4,7 @@
   "channel": "stable",
   "version": "v2027.01.02-k7.4-v138",
   "kernel": "7.4.0-ai35g #15",
-  "published_at": "2027-01-02T17:25:20Z",
+  "published_at": "2027-01-02T18:27:19Z",
   "notes": "Imagem atualizada do AsteroidOS 2.2 com Linux 7.4 (`v138 #15`) para o Microwear ULTRA Ai 3 5G. Traz migração automática de dados do usuário entre atualizações, tela de SSH nas Configurações, Recentes no estilo nativo e os apps ZapFast e Muse Watch já instalados.\n\nO que mudou:\n- Dados preservados nas atualizações OTA (`ai35g-migrate-user-data.service`): no primeiro boot da imagem nova, o sistema monta `asteroidos-prev.ext4` em somente leitura (sem mexer no rollback) e copia `/home/ceres`, ajustes `dconf`, redes Wi-Fi, Bluetooth, idioma, fuso, chaves e ajustes de SSH, senhas, estado do Muse e configuração do atualizador.\n- Nova página Configurações > SSH: mostra o IP local do relógio, liga ou desliga o serviço, troca a porta (`22`, `2222`, `8022` ou `22222`) e bloqueia aplicação com senha vazia ou acesso root por senha.\n- Nova página Configurações > Bateria: perfis Padrão, Turbo e Eco, fundo `FlatMesh` estático por padrão e controle de tela, conexões e apps em segundo plano.\n- Tela Apps abertos (Recentes) refeita no padrão visual do AsteroidOS: card ativo centralizado, título fixo sem sobreposição, \"Fechar tudo\" encerrando todos os apps abertos e volta para a tela inicial sem piscada preta.\n- Ordem de desligamento corrigida (`ai35g-shutdown-guard.service` e `user@1000.service.d`) para o botão Energia > Reiniciar concluir de forma limpa.\n- Apps incluídos na imagem limpa (sem dados pessoais nem firmwares proprietários): Monitor (`ai35g-top`), MPV (`ai35g-media`), Atualizações (`ai35g-updates`), ZapFast (`v0.23.0-ai35g.1`) e Muse Watch (com ícone do mascote no lançador).\n- Atualizador (`ai35g-updaterd`) e confirmação de boot (`ai35g-boot-ok.service`) ajustados para rodar no `multi-user.target`, confirmar o boot automaticamente após o compositor subir, substituir o rootfs de forma atômica preservando o backup e pular a regravação de `boot` quando a partição já está igual.",
   "artifacts": [
     {
@@ -19,11 +19,11 @@
     {
       "name": "asteroidos.ext4.zst",
       "kind": "rootfs",
-      "size_bytes": 267140063,
-      "sha256": "29e6b7c67e534ac10b7910ccd5bb333fc772a19c8465311fc3d86a0db6f3f03d",
+      "size_bytes": 267158725,
+      "sha256": "8c029d92ce414f2510bff4f50f1f695ca6d082504b85824478b1405da4ff0936",
       "url": "https://github.com/vituxdxd/ai35g-linux/releases/download/v2027.01.02-k7.4-v138/asteroidos.ext4.zst",
       "raw_size_bytes": 1610612736,
-      "raw_sha256": "713085c0f5767ea23216ff07a5f204fcb4709166e60e845ea9d64e07b9f8bf00"
+      "raw_sha256": "2fab9b3f70203156a8da443d6c9b2dc682d4a4daa557d9cc97fce113c1d72432"
     }
   ]
 }
