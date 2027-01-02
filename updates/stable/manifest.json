@@ -1,23 +1,29 @@
 {
-  "schema": 1,
+  "schema": 2,
   "device": "ai35g",
   "channel": "stable",
-  "version": "v2026.12.31-k7.4-v138",
+  "version": "v2027.01.02-k7.4-v138",
   "kernel": "7.4.0-ai35g #15",
-  "published_at": "2026-12-31T04:23:30Z",
-  "notes": "Adds Android-style Recent Apps / Task Switcher overlay to asteroid-launcher (swipe up from bottom edge, browse live previews, swipe up on card to terminate process, Clear all), tightens BorderGestureArea edge zone from 41 px to 22 px, keeps apps alive across minimize/screen-off, keeps MainScreen visible in ambient mode, and configures booster-asteroid-qt6 with Restart=always so QML apps recover automatically. Includes all v2026.12.30-k7.4-v138 standby/deep-sleep and Display settings updates.",
+  "published_at": "2027-01-02T17:25:20Z",
+  "notes": "Imagem atualizada do AsteroidOS 2.2 com Linux 7.4 (`v138 #15`) para o Microwear ULTRA Ai 3 5G. Traz migração automática de dados do usuário entre atualizações, tela de SSH nas Configurações, Recentes no estilo nativo e os apps ZapFast e Muse Watch já instalados.\n\nO que mudou:\n- Dados preservados nas atualizações OTA (`ai35g-migrate-user-data.service`): no primeiro boot da imagem nova, o sistema monta `asteroidos-prev.ext4` em somente leitura (sem mexer no rollback) e copia `/home/ceres`, ajustes `dconf`, redes Wi-Fi, Bluetooth, idioma, fuso, chaves e ajustes de SSH, senhas, estado do Muse e configuração do atualizador.\n- Nova página Configurações > SSH: mostra o IP local do relógio, liga ou desliga o serviço, troca a porta (`22`, `2222`, `8022` ou `22222`) e bloqueia aplicação com senha vazia ou acesso root por senha.\n- Nova página Configurações > Bateria: perfis Padrão, Turbo e Eco, fundo `FlatMesh` estático por padrão e controle de tela, conexões e apps em segundo plano.\n- Tela Apps abertos (Recentes) refeita no padrão visual do AsteroidOS: card ativo centralizado, título fixo sem sobreposição, \"Fechar tudo\" encerrando todos os apps abertos e volta para a tela inicial sem piscada preta.\n- Ordem de desligamento corrigida (`ai35g-shutdown-guard.service` e `user@1000.service.d`) para o botão Energia > Reiniciar concluir de forma limpa.\n- Apps incluídos na imagem limpa (sem dados pessoais nem firmwares proprietários): Monitor (`ai35g-top`), MPV (`ai35g-media`), Atualizações (`ai35g-updates`), ZapFast (`v0.23.0-ai35g.1`) e Muse Watch (com ícone do mascote no lançador).\n- Atualizador (`ai35g-updaterd`) e confirmação de boot (`ai35g-boot-ok.service`) ajustados para rodar no `multi-user.target`, confirmar o boot automaticamente após o compositor subir, substituir o rootfs de forma atômica preservando o backup e pular a regravação de `boot` quando a partição já está igual.",
   "artifacts": [
     {
       "name": "asteroid-boot.img.zst",
+      "kind": "boot",
       "size_bytes": 12251181,
       "sha256": "c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6",
-      "url": "https://github.com/vituxdxd/ai35g-linux/releases/download/v2026.12.31-k7.4-v138/asteroid-boot.img.zst"
+      "url": "https://github.com/vituxdxd/ai35g-linux/releases/download/v2027.01.02-k7.4-v138/asteroid-boot.img.zst",
+      "raw_size_bytes": 36700160,
+      "raw_sha256": "0d539aa6f56c1275928a20504c2381c62987f11e9b3d01bf41ddde03cbc93385"
     },
     {
       "name": "asteroidos.ext4.zst",
-      "size_bytes": 217555537,
-      "sha256": "ee6315a3236877aff19a020206be0941942ae743a98013f284983092699b4622",
-      "url": "https://github.com/vituxdxd/ai35g-linux/releases/download/v2026.12.31-k7.4-v138/asteroidos.ext4.zst"
+      "kind": "rootfs",
+      "size_bytes": 267140063,
+      "sha256": "29e6b7c67e534ac10b7910ccd5bb333fc772a19c8465311fc3d86a0db6f3f03d",
+      "url": "https://github.com/vituxdxd/ai35g-linux/releases/download/v2027.01.02-k7.4-v138/asteroidos.ext4.zst",
+      "raw_size_bytes": 1610612736,
+      "raw_sha256": "713085c0f5767ea23216ff07a5f204fcb4709166e60e845ea9d64e07b9f8bf00"
     }
   ]
 }
