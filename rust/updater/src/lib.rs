@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const PUBKEY_FALLBACK: &str = "45eb0206861e8783f13871b2a4927b3cee5b6208f83a00b7b350ae7a1b4d4bfb";
 pub const DOMAIN: &[u8] = b"ai35g-release-manifest-v1\n";
 pub const CONFIG_PATH: &str = "/etc/ai35g-updater/config.json";
-pub const DEFAULT_BASE_URL: &str = "https://github.com/vituxdxd/ai35g-linux/releases/latest/download";
+pub const DEFAULT_BASE_URL: &str = "https://raw.githubusercontent.com/vituxdxd/ai35g-linux/main/updates/stable";
 pub const SOCKET_PATH: &str = "/run/ai35g-updater.sock";
 pub const RUN_DIR: &str = "/run/ai35g-updater";
 pub const SDCARD_DIR: &str = "/mnt/sdcard/media/0";

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "device": "ai35g",
+  "channel": "stable",
+  "version": "v2026.12.31-k7.4-v138",
+  "kernel": "7.4.0-ai35g #15",
+  "published_at": "2026-12-31T04:23:30Z",
+  "notes": "Adds Android-style Recent Apps / Task Switcher overlay to asteroid-launcher (swipe up from bottom edge, browse live previews, swipe up on card to terminate process, Clear all), tightens BorderGestureArea edge zone from 41 px to 22 px, keeps apps alive across minimize/screen-off, keeps MainScreen visible in ambient mode, and configures booster-asteroid-qt6 with Restart=always so QML apps recover automatically. Includes all v2026.12.30-k7.4-v138 standby/deep-sleep and Display settings updates.",
+  "artifacts": [
+    {
+      "name": "asteroid-boot.img.zst",
+      "size_bytes": 12251181,
+      "sha256": "c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6",
+      "url": "https://github.com/vituxdxd/ai35g-linux/releases/download/v2026.12.31-k7.4-v138/asteroid-boot.img.zst"
+    },
+    {
+      "name": "asteroidos.ext4.zst",
+      "size_bytes": 217555537,
+      "sha256": "ee6315a3236877aff19a020206be0941942ae743a98013f284983092699b4622",
+      "url": "https://github.com/vituxdxd/ai35g-linux/releases/download/v2026.12.31-k7.4-v138/asteroidos.ext4.zst"
+    }
+  ]
+}

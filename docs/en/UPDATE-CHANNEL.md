@@ -2,14 +2,14 @@
 
 # Update channel
 
-The official channel lives in GitHub Releases under `vituxdxd/ai35g-linux` and now has a client on the watch. Updates happen inside AsteroidOS from the **Updates** app, without a computer or TWRP in the normal flow.
+The official channel uses GitHub Releases under `vituxdxd/ai35g-linux` for the images plus a signed pointer committed to the repository (`updates/<channel>/manifest.json` and `.sig`). The watch client reads that pointer, verifies the signature, and downloads the artifacts from the release it names, all from the **Updates** app without a computer or TWRP in the normal flow.
 
-Each release ships these files (or five when the manifest is signed):
+Each release ships the images and support files; the channel pointer is versioned in `updates/stable/` (or the matching channel directory):
 
 - `asteroid-boot.img.zst` (Linux 7.4 kernel, initramfs, and SPRD-packed DTB)
 - `asteroidos.ext4.zst` (AsteroidOS rootfs with the `ai35g` daemons and apps)
-- `manifest.json` (version, channel, release notes, and each artifact URL/SHA-256)
-- `manifest.json.sig` (Ed25519 signature of the manifest)
+- `manifest.json` (version, channel, release notes, and each artifact URL/SHA-256, also copied to `updates/<channel>/`)
+- `manifest.json.sig` (Ed25519 signature of the manifest, also copied to `updates/<channel>/`)
 - `SHA256SUMS`
 
 Proprietary firmware (`wcnmodem.bin`, `gpsgl.bin`, `gpsbd.bin`, and `pm_sys`) never goes into a release. `ai35g-extract-fw.sh` copies radio and GNSS blobs from the watch eMMC on first boot, and `ai35g-pmsys-load.py` loads the local `pm_sys` (`mmcblk0p31`).
@@ -51,13 +51,13 @@ The installed version state lives in `/mnt/sdcard/media/0/.ai35g-updater/state.j
 ```json
 {
   "channel": "stable",
-  "base_url": "https://github.com/vituxdxd/ai35g-linux/releases/latest/download",
+  "base_url": "https://raw.githubusercontent.com/vituxdxd/ai35g-linux/main/updates/stable",
   "allow_insecure_http": false,
   "public_key_file": "/etc/ai35g-updater/release.pub"
 }
 ```
 
-Supported channels are `stable`, `nightly`, and `testing`. The manifest must match the configured channel. `base_url` points to the release asset directory; local tests may use an HTTP server with `allow_insecure_http`, but the signature is always required.
+Supported channels are `stable`, `nightly`, and `testing`. The manifest must match the configured channel. By default `base_url` points to `updates/stable` on `main`; use `updates/nightly` or `updates/testing` for the other channels. Local tests may use an HTTP server with `allow_insecure_http`, but the signature is always required.
 
 ## Publishing a signed release
 
@@ -102,5 +102,18 @@ gh release create v2027.01.10-k7.4-v139 \
   manifest.json manifest.json.sig SHA256SUMS \
   --title "AI35G Linux 7.4 (v139)" --notes-file release-notes.md
 ```
+
+Then copy the signed manifest to the channel pointer and commit it:
+
+```sh
+mkdir -p updates/stable
+cp /path/to/release/manifest.json updates/stable/manifest.json
+cp /path/to/release/manifest.json.sig updates/stable/manifest.json.sig
+git add updates/stable/manifest.json updates/stable/manifest.json.sig
+git commit -m "ai35g: publish signed stable manifest for v139"
+git push origin main
+```
+
+The pointer under `updates/stable/` is what watches query; the release assets are still downloaded from the signed URLs inside the manifest.
 
 If the key is rotated, update `release.pub` in the repository and at `/etc/ai35g-updater/release.pub` before publishing the next release.

@@ -2,14 +2,14 @@ Português (BR) | [English](en/UPDATE-CHANNEL.md)
 
 # Canal de atualizações
 
-O canal oficial fica nas Releases do repositório `vituxdxd/ai35g-linux` e agora tem cliente próprio no relógio. A atualização sai de dentro do AsteroidOS, em Configurações do sistema ou pelo app **Atualizações**, sem depender de computador nem de TWRP no uso normal.
+O canal oficial usa as Releases do repositório `vituxdxd/ai35g-linux` para guardar as imagens e um ponteiro assinado no próprio repositório (`updates/<canal>/manifest.json` e `manifest.json.sig`). O cliente no relógio lê esse ponteiro, confere a assinatura e baixa os artefatos da release indicada, direto do app **Atualizações**, sem computador nem TWRP no uso normal.
 
-Cada release publica quatro arquivos (ou cinco, quando o manifesto é assinado):
+Cada release publica as imagens e os arquivos de apoio; o ponteiro do canal fica versionado em `updates/stable/` (ou no canal correspondente):
 
 - `asteroid-boot.img.zst` (kernel Linux 7.4, initramfs e DTB no formato SPRD)
 - `asteroidos.ext4.zst` (rootfs AsteroidOS com os daemons e apps `ai35g`)
-- `manifest.json` (versão, canal, notas e URL/SHA-256 de cada artefato)
-- `manifest.json.sig` (assinatura Ed25519 do manifesto)
+- `manifest.json` (versão, canal, notas e URL/SHA-256 de cada artefato, copiado também para `updates/<canal>/`)
+- `manifest.json.sig` (assinatura Ed25519 do manifesto, copiada para `updates/<canal>/`)
 - `SHA256SUMS`
 
 Os firmwares proprietários (`wcnmodem.bin`, `gpsgl.bin`, `gpsbd.bin` e `pm_sys`) nunca entram na release. O `ai35g-extract-fw.sh` copia rádio e GNSS das partições do próprio relógio no primeiro boot, e o `ai35g-pmsys-load.py` carrega o `pm_sys` local (`mmcblk0p31`).
@@ -51,13 +51,13 @@ O estado da versão instalada fica em `/mnt/sdcard/media/0/.ai35g-updater/state.
 ```json
 {
   "channel": "stable",
-  "base_url": "https://github.com/vituxdxd/ai35g-linux/releases/latest/download",
+  "base_url": "https://raw.githubusercontent.com/vituxdxd/ai35g-linux/main/updates/stable",
   "allow_insecure_http": false,
   "public_key_file": "/etc/ai35g-updater/release.pub"
 }
 ```
 
-Os canais previstos são `stable`, `nightly` e `testing`. O manifesto precisa declarar o mesmo canal configurado. `base_url` aponta para a pasta de assets da release; em testes locais dá para apontar para um servidor HTTP e ligar `allow_insecure_http`, mas a assinatura continua obrigatória.
+Os canais previstos são `stable`, `nightly` e `testing`. O manifesto precisa declarar o mesmo canal configurado. Por padrão o `base_url` aponta para `updates/stable` no branch `main`; para `nightly` ou `testing`, use `updates/nightly` ou `updates/testing`. Em testes locais dá para apontar para um servidor HTTP e ligar `allow_insecure_http`, mas a assinatura continua obrigatória.
 
 ## Publicando uma release assinada
 
@@ -102,5 +102,18 @@ gh release create v2027.01.10-k7.4-v139 \
   manifest.json manifest.json.sig SHA256SUMS \
   --title "AI35G Linux 7.4 (v139)" --notes-file release-notes.md
 ```
+
+Depois copie o manifesto assinado para o ponteiro do canal e faça commit:
+
+```sh
+mkdir -p updates/stable
+cp /caminho/da/release/manifest.json updates/stable/manifest.json
+cp /caminho/da/release/manifest.json.sig updates/stable/manifest.json.sig
+git add updates/stable/manifest.json updates/stable/manifest.json.sig
+git commit -m "ai35g: publish signed stable manifest for v139"
+git push origin main
+```
+
+O ponteiro em `updates/stable/` é o que os relógios consultam; os arquivos da release continuam sendo baixados pelas URLs assinadas dentro do manifesto.
 
 Se a chave for trocada, atualize `release.pub` no repositório e em `/etc/ai35g-updater/release.pub` antes de publicar a release seguinte.
