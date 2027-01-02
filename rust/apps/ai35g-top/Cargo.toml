@@ -1,0 +1,16 @@
+[package]
+name = "ai35g-top"
+version = "0.1.0"
+edition = "2021"
+description = "Touch-friendly task manager and system monitor for the AI35G smartwatch"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "default_fonts"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

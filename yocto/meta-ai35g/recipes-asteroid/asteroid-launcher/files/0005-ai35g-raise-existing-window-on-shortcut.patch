@@ -1,0 +1,450 @@
+diff --git a/src/applauncher/000-default-horizontal.qml b/src/applauncher/000-default-horizontal.qml
+index cdcd723..5be3825 100644
+--- a/src/applauncher/000-default-horizontal.qml
++++ b/src/applauncher/000-default-horizontal.qml
+@@ -34,8 +34,12 @@
+ import QtQuick
+ import Qt5Compat.GraphicalEffects
+ import org.asteroid.controls
++import Nemo.Configuration
++import org.nemomobile.lipstick
++import "ai35g-raise.js" as Ai35gRaise
+ 
+ Item {
++    id: ai35gLauncherRoot
+     property alias currentIndex: appsListView.currentIndex
+     property alias count: appsListView.count
+     property real tutorialScroll:  0.0
+@@ -80,7 +84,7 @@ Item {
+             height: width
+             enabled: !appsListView.dragging
+ 
+-            onClicked: model.object.launchApplication()
++            onClicked: ai35gLauncherRoot.launchOrRaise(model.object)
+ 
+             DropShadow {
+                 anchors.fill: circleWrapper
+@@ -203,4 +207,18 @@ Item {
+             currentPos = Math.round(lowerStop+ratio)
+         }
+     }
++
++    function launchOrRaise(item) {
++        Ai35gRaise.launchOrRaise(Lipstick.compositor, item)
++    }
++
++    ConfigurationValue {
++        id: ai35gRaiseRequest
++        key: "/org/asteroidos/launcher/raise-request"
++        defaultValue: ""
++        onValueChanged: {
++            if (value && String(value).length > 0)
++                Ai35gRaise.handleRequest(Lipstick.compositor, value)
++        }
++    }
+ }
+diff --git a/src/applauncher/000-vertical.qml b/src/applauncher/000-vertical.qml
+index 9bc7ba6..b1ead80 100644
+--- a/src/applauncher/000-vertical.qml
++++ b/src/applauncher/000-vertical.qml
+@@ -14,6 +14,9 @@ import QtQuick
+ import Qt5Compat.GraphicalEffects
+ import org.asteroid.controls
+ import org.asteroid.utils
++import Nemo.Configuration
++import org.nemomobile.lipstick
++import "ai35g-raise.js" as Ai35gRaise
+ 
+ Item {
+     id: root
+@@ -70,7 +73,7 @@ Item {
+             enabled: !appsListView.dragging
+ 
+             onClicked: {
+-                model.object.launchApplication()
++                root.launchOrRaise(model.object)
+             }
+ 
+             DropShadow {
+@@ -250,4 +253,18 @@ Item {
+             duration: 150
+         }
+     }
++
++    function launchOrRaise(item) {
++        Ai35gRaise.launchOrRaise(Lipstick.compositor, item)
++    }
++
++    ConfigurationValue {
++        id: ai35gRaiseRequest
++        key: "/org/asteroidos/launcher/raise-request"
++        defaultValue: ""
++        onValueChanged: {
++            if (value && String(value).length > 0)
++                Ai35gRaise.handleRequest(Lipstick.compositor, value)
++        }
++    }
+ }
+diff --git a/src/applauncher/001-three-icons-horizontal.qml b/src/applauncher/001-three-icons-horizontal.qml
+index a4964d0..ac39d41 100644
+--- a/src/applauncher/001-three-icons-horizontal.qml
++++ b/src/applauncher/001-three-icons-horizontal.qml
+@@ -34,6 +34,9 @@
+ import QtQuick
+ import Qt5Compat.GraphicalEffects
+ import org.asteroid.controls
++import Nemo.Configuration
++import org.nemomobile.lipstick
++import "ai35g-raise.js" as Ai35gRaise
+ 
+ ListView {
+     id: appsListView
+@@ -73,7 +76,7 @@ ListView {
+         height: width
+         enabled: !appsListView.dragging
+ 
+-        onClicked: model.object.launchApplication()
++        onClicked: appsListView.launchOrRaise(model.object)
+ 
+         Item {
+             id: circleWrapper
+@@ -188,4 +191,18 @@ ListView {
+ 
+         currentPos = Math.round(lowerStop+ratio)
+     }
++
++    function launchOrRaise(item) {
++        Ai35gRaise.launchOrRaise(Lipstick.compositor, item)
++    }
++
++    ConfigurationValue {
++        id: ai35gRaiseRequest
++        key: "/org/asteroidos/launcher/raise-request"
++        defaultValue: ""
++        onValueChanged: {
++            if (value && String(value).length > 0)
++                Ai35gRaise.handleRequest(Lipstick.compositor, value)
++        }
++    }
+ }
+diff --git a/src/applauncher/002-two-columns.qml b/src/applauncher/002-two-columns.qml
+index bd07e07..5f717e0 100644
+--- a/src/applauncher/002-two-columns.qml
++++ b/src/applauncher/002-two-columns.qml
+@@ -35,6 +35,9 @@
+ import QtQuick
+ import Qt5Compat.GraphicalEffects
+ import org.asteroid.controls
++import Nemo.Configuration
++import org.nemomobile.lipstick
++import "ai35g-raise.js" as Ai35gRaise
+ 
+ GridView {
+     id: appsView
+@@ -95,7 +98,7 @@ GridView {
+         height: width
+         enabled: !appsView.dragging
+ 
+-        onClicked: model.object.launchApplication()
++        onClicked: appsView.launchOrRaise(model.object)
+ 
+         Item {
+             id: circleWrapper
+@@ -212,4 +215,18 @@ GridView {
+ 
+         currentPos = Math.round(lowerStop+ratio)
+     }
++
++    function launchOrRaise(item) {
++        Ai35gRaise.launchOrRaise(Lipstick.compositor, item)
++    }
++
++    ConfigurationValue {
++        id: ai35gRaiseRequest
++        key: "/org/asteroidos/launcher/raise-request"
++        defaultValue: ""
++        onValueChanged: {
++            if (value && String(value).length > 0)
++                Ai35gRaise.handleRequest(Lipstick.compositor, value)
++        }
++    }
+ }
+diff --git a/src/applauncher/003-turbo-list.qml b/src/applauncher/003-turbo-list.qml
+index bfd7603..1e864fb 100644
+--- a/src/applauncher/003-turbo-list.qml
++++ b/src/applauncher/003-turbo-list.qml
+@@ -36,6 +36,9 @@ import QtQuick
+ import Qt5Compat.GraphicalEffects
+ import org.asteroid.controls
+ import org.asteroid.utils
++import Nemo.Configuration
++import org.nemomobile.lipstick
++import "ai35g-raise.js" as Ai35gRaise
+ 
+ ListView {
+     id: appsView
+@@ -100,7 +103,7 @@ ListView {
+         enabled: !appsView.dragging
+         opacity: normalizedBezelOffset
+ 
+-        onClicked: model.object.launchApplication()
++        onClicked: appsView.launchOrRaise(model.object)
+ 
+         Item {
+             width: parent.width
+@@ -183,4 +186,18 @@ ListView {
+         var ratio = (contentY%appsView.height)/(appsView.height/6)
+         currentPos = Math.round(lowerStop+ratio)
+     }
++
++    function launchOrRaise(item) {
++        Ai35gRaise.launchOrRaise(Lipstick.compositor, item)
++    }
++
++    ConfigurationValue {
++        id: ai35gRaiseRequest
++        key: "/org/asteroidos/launcher/raise-request"
++        defaultValue: ""
++        onValueChanged: {
++            if (value && String(value).length > 0)
++                Ai35gRaise.handleRequest(Lipstick.compositor, value)
++        }
++    }
+ }
+diff --git a/src/applauncher/004-three-by-three.qml b/src/applauncher/004-three-by-three.qml
+index 5da4d26..5814963 100644
+--- a/src/applauncher/004-three-by-three.qml
++++ b/src/applauncher/004-three-by-three.qml
+@@ -37,6 +37,9 @@ import QtQuick
+ import Qt5Compat.GraphicalEffects
+ import org.asteroid.controls
+ import org.asteroid.utils
++import Nemo.Configuration
++import org.nemomobile.lipstick
++import "ai35g-raise.js" as Ai35gRaise
+ 
+ Item {
+     id: root
+@@ -103,7 +106,7 @@ Item {
+ 
+             onClicked: {
+                 clickToggle = true
+-                model.object.launchApplication()
++                root.launchOrRaise(model.object)
+             }
+ 
+             onPressed: {
+@@ -347,4 +350,18 @@ Item {
+             color: "#88000000"
+         }
+     }
++
++    function launchOrRaise(item) {
++        Ai35gRaise.launchOrRaise(Lipstick.compositor, item)
++    }
++
++    ConfigurationValue {
++        id: ai35gRaiseRequest
++        key: "/org/asteroidos/launcher/raise-request"
++        defaultValue: ""
++        onValueChanged: {
++            if (value && String(value).length > 0)
++                Ai35gRaise.handleRequest(Lipstick.compositor, value)
++        }
++    }
+ }
+diff --git a/src/applauncher/005-speed-dial.qml b/src/applauncher/005-speed-dial.qml
+index 8652837..cf3cb12 100644
+--- a/src/applauncher/005-speed-dial.qml
++++ b/src/applauncher/005-speed-dial.qml
+@@ -21,6 +21,9 @@ import QtQuick
+ import Qt5Compat.GraphicalEffects
+ import org.asteroid.controls
+ import org.asteroid.utils
++import Nemo.Configuration
++import org.nemomobile.lipstick
++import "ai35g-raise.js" as Ai35gRaise
+ 
+ 
+ Item {
+@@ -101,7 +104,7 @@ Item {
+                 launcherCenterColor = alb.centerColor(root.selectedLauncherItem.filePath);
+                 launcherOuterColor = alb.outerColor(root.selectedLauncherItem.filePath);
+             }
+-            onClicked: model.object.launchApplication()
++            onClicked: root.launchOrRaise(model.object)
+ 
+             Item {
+                 id: circleWrapper
+@@ -280,7 +283,7 @@ Item {
+                 forbidTop = false
+                 grid.changeAllowedDirections()
+             }
+-            onClicked: root.selectedLauncherItem.launchApplication()
++            onClicked: root.launchOrRaise(root.selectedLauncherItem)
+         }
+ 
+         layer.enabled: true
+@@ -309,4 +312,18 @@ Item {
+         launcherCenterColor = alb.centerColor(launcherModel.get(getAtOffset(pv.currentIndex)).filePath);
+         launcherOuterColor = alb.outerColor(launcherModel.get(getAtOffset(pv.currentIndex)).filePath);
+     }
+-}
+\ No newline at end of file
++
++    function launchOrRaise(item) {
++        Ai35gRaise.launchOrRaise(Lipstick.compositor, item)
++    }
++
++    ConfigurationValue {
++        id: ai35gRaiseRequest
++        key: "/org/asteroidos/launcher/raise-request"
++        defaultValue: ""
++        onValueChanged: {
++            if (value && String(value).length > 0)
++                Ai35gRaise.handleRequest(Lipstick.compositor, value)
++        }
++    }
++}
+diff --git a/src/applauncher/ai35g-raise.js b/src/applauncher/ai35g-raise.js
+new file mode 100644
+index 0000000..3580b9f
+--- /dev/null
++++ b/src/applauncher/ai35g-raise.js
+@@ -0,0 +1,136 @@
++// ai35g: raise an existing application window when its shortcut is tapped
++// or when the single-instance helper requests activation via dconf.
++.pragma library
++
++function norm(s) {
++    var t = String(s || "").toLowerCase();
++    t = t.replace(/\.so$/, "");
++    t = t.replace(/^asteroid-/, "");
++    return t.replace(/[^a-z0-9]/g, "");
++}
++
++function pushToken(arr, tok) {
++    if (tok && arr.indexOf(tok) < 0) arr.push(tok);
++}
++
++function expandAliases(arr) {
++    var map = {
++        hrm: ["heartrate", "hrt"],
++        heartrate: ["hrm"],
++        calendar: ["agenda"],
++        agenda: ["calendar"],
++        alarmclock: ["alarm"],
++        alarm: ["alarmclock"],
++        settings: ["config"],
++        stopwatch: ["chrono"],
++    };
++    var copy = arr.slice(0);
++    for (var i = 0; i < copy.length; i++) {
++        var al = map[copy[i]];
++        if (al) for (var j = 0; j < al.length; j++) pushToken(arr, al[j]);
++    }
++}
++
++function itemTokens(item) {
++    var out = [];
++    if (!item) return out;
++    var props = ["fileID", "exec", "title", "titleUnlocalized", "iconId"];
++    for (var i = 0; i < props.length; i++) {
++        try {
++            var v = item[props[i]];
++            if (v) {
++                var s = String(v).trim();
++                var first = s.split(/\s+/)[0];
++                pushToken(out, norm(s));
++                pushToken(out, norm(first));
++                var base = first.split("/").pop();
++                pushToken(out, norm(base));
++            }
++        } catch (e) {}
++    }
++    expandAliases(out);
++    return out;
++}
++
++function windowToken(w) {
++    if (!w || !w.window) return "";
++    try {
++        return norm(w.window.title);
++    } catch (e) {
++        return "";
++    }
++}
++
++function allWrappers(comp) {
++    var out = [];
++    if (!comp) return out;
++    try {
++        if (comp.wrappersById) {
++            for (var k in comp.wrappersById) {
++                var w = comp.wrappersById[k];
++                if (w) out.push(w);
++            }
++            if (out.length > 0) return out;
++        }
++    } catch (e) {}
++    try {
++        for (var id = 1; id < 512; id++) {
++            var win = comp.windowForId(id);
++            if (win && win.userData) out.push(win.userData);
++        }
++    } catch (e) {}
++    return out;
++}
++
++function findWrapper(comp, tokens) {
++    var list = allWrappers(comp);
++    for (var i = 0; i < list.length; i++) {
++        var w = list[i];
++        var wt = windowToken(w);
++        if (!wt) continue;
++        for (var j = 0; j < tokens.length; j++) {
++            var t = tokens[j];
++            if (t.length < 2) continue;
++            if (wt === t || wt.indexOf(t) >= 0 || t.indexOf(wt) >= 0) return w;
++        }
++    }
++    return null;
++}
++
++function activate(comp, w) {
++    if (!comp || !w || !w.window) return false;
++    try {
++        var wid = w.window.windowId;
++        if (typeof comp.activateFromRecents === "function") {
++            comp.activateFromRecents(wid);
++            return true;
++        }
++    } catch (e) {}
++    try {
++        if (typeof comp.setCurrentWindow === "function") {
++            comp.setCurrentWindow(w, true);
++            return true;
++        }
++    } catch (e) {}
++    return false;
++}
++
++function launchOrRaise(comp, item) {
++    if (comp && item) {
++        var tokens = itemTokens(item);
++        var w = findWrapper(comp, tokens);
++        if (w && activate(comp, w)) return;
++    }
++    if (item && item.launchApplication) item.launchApplication();
++}
++
++function handleRequest(comp, value) {
++    if (!comp || !value) return;
++    var parts = String(value).split("|");
++    var tok = norm(parts[0]);
++    if (!tok) return;
++    var tokens = [tok];
++    expandAliases(tokens);
++    var w = findWrapper(comp, tokens);
++    if (w) activate(comp, w);
++}

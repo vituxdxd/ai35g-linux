@@ -1,0 +1,6 @@
+{
+  "channel": "stable",
+  "base_url": "https://github.com/vituxdxd/ai35g-linux/releases/latest/download",
+  "allow_insecure_http": false,
+  "public_key_file": "/etc/ai35g-updater/release.pub"
+}

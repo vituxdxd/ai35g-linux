@@ -30,16 +30,25 @@ The watch currently runs kernel `v138 #15`, built from the 30 patches in this re
 | Time and network | `systemd-timesyncd` and ConnMan point to `pool.ntp.org`; `tmpfiles.d/ai35g-timed.conf` ensures `/var/lib/timed/shared_events`. No network credentials ship in the image |
 | USB ADB | FunctionFS managed by `ai35g-usb-adb.service`, with synchronous DMA channel stop in `sprd_musbhsdma` (fixes the Oops that used to crash `adbd`) |
 
+## Fixes and apps in this round
+
+- The language selected in Settings now survives a reboot: `pt_BR` is installed in the image and `ai35g-localed` writes the choice to `/etc/locale.conf` and the user environment.
+- App shortcuts and the Quick Panel Settings button now raise an already-open window instead of doing nothing. The `single-instance` helper is rewritten in Rust and the QML applauncher activates the existing window.
+- MPV Media Player is now the Rust app `ai35g-media`, which lists music and videos from storage and plays them through `mpv` fullscreen or audio-only.
+- HTOP is now the Rust app `ai35g-top` (Monitor), with processes, CPU, memory, temperature, battery, and the option to stop user processes.
+- The compass displays the heading normally with `needs_calibration = 1` in sensorfw `primaryuse.conf`.
+- The Ed25519-signed update channel is implemented in Rust (`ai35g-updaterd`, `ai35g-updates`, and `ai35g-updater`). Publishing and recovery steps are in [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md).
+
 ## What still needs testing or fixing
 
 - Long unplugged standby drain: the 2 s early wake caused by Marlin2 `+ARMLOG: 1` is fixed and `mem=deep` now sleeps full cycles with `ap_deep=+1` and `pub_deep=+1`, though multi-hour off-charger discharge measurements still remain.
 - `print_hex_dump` inside `sprd_dsi_dump_regs()` still uses `KERN_INFO` (16 hex lines per dump despite `pr_debug` on the header in `0030`); changing it to `KERN_DEBUG` is queued for a follow-up.
 - Outdoor GPS satellite fix (`$GPGGA`/`$GNRMC`): RF telemetry works indoors, but open-sky testing has not been run yet.
-- Walking step counts (`SC7A22`) and hard-iron magnetometer calibration (`AF6837`).
-- Heart-rate/PPG and ambient light sensors: neither responded on I2C even with `vddsim2` enabled. The stock Android image also sets `jx.heartrate=false`.
+- Walking step counts (`SC7A22`) and compass calibration while moving: the heading is already shown, but motion calibration still needs validation.
+- Heart-rate/PPG and ambient light sensors: neither responded on I2C even with `vddsim2` enabled, and the stock Android image sets `jx.heartrate=false`. The heart-rate app is no longer shown in the launcher; the light sensor remains unavailable.
 - Raw host USB reset (`USBDEVFS_RESET`) can still leave ADB offline until reboot.
 - `mpv` drops frames at 1080p (`21/60` in testing) due to CPU-to-GPU upload overhead on Mali-T820; up to 720p plays smoothly.
-- `ai35g-updater` (Ed25519-signed updates) is documented in [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md) but not implemented yet.
+- Real rootfs/boot swap through the update channel with a new signed release still needs a hardware test. Download, signature and hash checks, and invalid-image rejection have already been tested on the watch.
 
 ## Planned Rust projects
 
@@ -58,7 +67,7 @@ English:
 - [docs/en/INSTALL-WINDOWS.md](docs/en/INSTALL-WINDOWS.md): Windows PowerShell guide (`winget`, `Get-FileHash`, safe `adb pull`, and PowerShell `pm_sys` trim).
 - [docs/en/KERNEL-CHANGES.md](docs/en/KERNEL-CHANGES.md): complete breakdown of all 30 patches on top of mainline Linux 7.4.0, new drivers, DW99 tuning, deep sleep, and DPU/GPU fixes.
 - [docs/en/UPSTREAM-BUGS.md](docs/en/UPSTREAM-BUGS.md): mainline Linux 7.4.0 bugs discovered during bring-up and notes for upstream submission.
-- [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md): GitHub Releases update channel design with Ed25519 signatures.
+- [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md): GitHub Releases update channel with Ed25519 signatures, daemon, CLI, watch app, and recovery.
 
 Português (BR):
 - [README.md](README.md)
@@ -92,8 +101,11 @@ Uncompressed image hashes:
 ## Repository layout
 
 - `patches/`: 30 patches for Linux 7.4.0 plus `patches/ai35g-dw99-opt.fragment`.
-- `scripts/`: `force-twrp.sh` (writes `boot-recovery` to `misc`/`mmcblk0p4` via `adb` or generates `misc-recovery.bin` for `spd_dump`), `ai35g-extract-fw.sh`, `make-release-manifest.py`, `pack_k74.py`, `shim.S`, `rootfs-init.sh`, `wd.c`, `ai35g-usb-adb.sh`, and `ai35g-sprddtb.rs`.
-- `rust/daemons/`: `ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`, `ai35g-bootimg`, and `ai35g-sprddtb`.
+- `scripts/`: `force-twrp.sh` (writes `boot-recovery` to `misc`/`mmcblk0p4` via `adb` or generates `misc-recovery.bin` for `spd_dump`), `ai35g-extract-fw.sh`, `make-release-manifest.py`, `sign-release-manifest.py`, `pack_k74.py`, `shim.S`, `rootfs-init.sh`, `wd.c`, `ai35g-usb-adb.sh`, and `ai35g-sprddtb.rs`.
+- `rust/daemons/`: `ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`, `ai35g-localed`, `ai35g-bootimg`, and `ai35g-sprddtb`.
+- `rust/updater/`: `ai35g-updaterd` (root daemon), `ai35g-updater` (CLI), and the signature/hash/decompression library.
+- `rust/apps/`: `ai35g-top` (Monitor), `ai35g-media` (MPV Player), and `ai35g-updates` (Updates), all on `eframe` 0.38.
+- `rust/plugins/single-instance/`: Rust replacement for the mapplauncherd `single-instance` helper.
 - `rust/tools/`: input test helpers (`vtouch`, `evread`, `touchdump`).
 - `yocto/meta-ai35g/`: standalone BSP layer (no AsteroidOS fork). Build notes in [yocto/README.md](yocto/README.md).
 - `rootfs/`: reference configuration files and watchface.

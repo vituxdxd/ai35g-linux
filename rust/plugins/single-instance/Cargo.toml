@@ -1,0 +1,18 @@
+[package]
+name = "ai35g-single-instance"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "single_instance"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

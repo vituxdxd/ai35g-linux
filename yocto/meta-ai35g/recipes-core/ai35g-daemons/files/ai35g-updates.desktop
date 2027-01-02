@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Updates
+Name[pt_BR]=Atualizações
+Name[pt]=Atualizações
+Comment=System updates for AI35G Linux
+Comment[pt_BR]=Atualizações do sistema AI35G Linux
+Comment[pt]=Atualizações do sistema AI35G Linux
+Exec=/usr/bin/ai35g-updates
+Icon=ai35g-updates
+Categories=Settings;System;
+Terminal=false
+StartupNotify=false
+X-Asteroid-Center-Color=#6366F1
+X-Asteroid-Outer-Color=#05070D

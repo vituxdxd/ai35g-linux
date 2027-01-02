@@ -4,4 +4,13 @@ version = 4
 
 [[package]]
 name = "ai35g-daemons"
-version = "0.2.0"
+version = "0.3.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "libc"
+version = "0.2.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"

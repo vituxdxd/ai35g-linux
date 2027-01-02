@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Monitor
+Name[pt_BR]=Gerenciador de tarefas
+Comment=Task manager and system monitor
+Comment[pt_BR]=Gerenciador de tarefas e monitor do sistema
+Exec=env PAN_MESA_DEBUG=noafbc ai35g-top
+Icon=ai35g-top
+Terminal=false
+Categories=Applications;System;
+Keywords=task;process;system;htop;memory;cpu;
+StartupNotify=false
+X-Asteroid-Center-Color=#6366F1
+X-Asteroid-Outer-Color=#06080F

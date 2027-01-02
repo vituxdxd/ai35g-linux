@@ -2,55 +2,105 @@ Português (BR) | [English](en/UPDATE-CHANNEL.md)
 
 # Canal de atualizações
 
-Como este projeto mantém uma camada BSP própria (`meta-ai35g`) sem forkar o AsteroidOS inteiro, o canal de distribuição fica direto em GitHub Releases no repositório `vituxdxd/ai35g-linux` (release atual: `v2026.12.30-k7.4-v138`). Cada versão traz quatro arquivos:
+O canal oficial fica nas Releases do repositório `vituxdxd/ai35g-linux` e agora tem cliente próprio no relógio. A atualização sai de dentro do AsteroidOS, em Configurações do sistema ou pelo app **Atualizações**, sem depender de computador nem de TWRP no uso normal.
 
-- `asteroid-boot.img.zst` (kernel Linux 7.4 mainline, initramfs e DTB no formato SPRD)
-- `asteroidos.ext4.zst` (rootfs AsteroidOS limpo com `ai35g-daemons`, `ffmpeg`, `v4l-utils` e `mpv`)
+Cada release publica quatro arquivos (ou cinco, quando o manifesto é assinado):
+
+- `asteroid-boot.img.zst` (kernel Linux 7.4, initramfs e DTB no formato SPRD)
+- `asteroidos.ext4.zst` (rootfs AsteroidOS com os daemons e apps `ai35g`)
+- `manifest.json` (versão, canal, notas e URL/SHA-256 de cada artefato)
+- `manifest.json.sig` (assinatura Ed25519 do manifesto)
 - `SHA256SUMS`
-- `manifest.json`
 
-Os firmwares proprietários (`wcnmodem.bin`, `gpsgl.bin`, `gpsbd.bin` e `pm_sys`) nunca entram na release. O script `ai35g-extract-fw.sh` copia os arquivos de rádio e GNSS da eMMC do próprio relógio no primeiro boot, e `ai35g-pmsys-load.py` carrega `pm_sys` da partição local `mmcblk0p31`.
+Os firmwares proprietários (`wcnmodem.bin`, `gpsgl.bin`, `gpsbd.bin` e `pm_sys`) nunca entram na release. O `ai35g-extract-fw.sh` copia rádio e GNSS das partições do próprio relógio no primeiro boot, e o `ai35g-pmsys-load.py` carrega o `pm_sys` local (`mmcblk0p31`).
 
-## Formato do manifesto
+## O que roda no relógio
 
-O script `scripts/make-release-manifest.py` gera o `manifest.json` e o `SHA256SUMS` a partir de uma pasta de release:
+- `ai35g-updaterd`: daemon em Rust (root) que fala com o servidor, valida assinatura e hashes, baixa, descompacta e instala. Escuta em `/run/ai35g-updater.sock` (`root:wheel`, `0660`).
+- `ai35g-updates`: interface em Rust (`eframe`/`egui`, 412x502) que abre como app **Atualizações** no menu. Mostra versão instalada, canal, notas, tamanho do download, progresso e o aviso de espaço.
+- `ai35g-updater`: CLI para diagnóstico e uso por ADB (`status`, `check`, `install`, `cleanup`, `reboot` e `verify`).
+- `ai35g-localed`: daemon Rust que grava o idioma escolhido em `/etc/locale.conf` e em `/home/.system/var/lib/environment/1000/locale.conf`, mantendo a tradução depois de reiniciar.
+- `ai35g-boot-ok.service`: confirma o boot novo depois de chegar ao `graphical.target`, cria `/mnt/sdcard/adb_ok` e remove a flag de teste. Se o boot travar antes disso, o watchdog de 120 s do initramfs grava `boot-recovery` na partição `misc` e reinicia para o TWRP.
+
+## Verificação de segurança
+
+1. O daemon baixa `manifest.json` e `manifest.json.sig` da URL base configurada.
+2. Confere a assinatura Ed25519 com a chave pública em `/etc/ai35g-updater/release.pub` (hex da chave pública crua de 32 bytes). A mensagem assinada é `ai35g-release-manifest-v1\n` seguida dos bytes exatos do `manifest.json`.
+3. Só depois de validar a assinatura lê o JSON. O manifesto precisa ter `device = ai35g`, o mesmo `channel` configurado, versão válida e URLs HTTPS (ou HTTP apenas se `allow_insecure_http` estiver ligado em configuração de teste).
+4. Baixa os artefatos apenas para `/mnt/sdcard/media/0/update/` e confere tamanho e SHA-256 do arquivo compactado.
+5. Descompacta com a `libzstd` do sistema. Quando o manifesto traz `raw_size_bytes` e `raw_sha256`, confere também a imagem descompactada. A imagem rootfs ainda precisa ter o magic ext4 válido.
+6. A imagem nova do rootfs é criada como arquivo esparso (`asteroidos-new.ext4`), o que ocupa só os blocos realmente usados.
+
+A chave privada de assinatura fica fora do repositório, guardada na máquina do mantenedor/EPYC em `/root/ai35g-signing/release-ed25519.key`. A chave pública correspondente é `45eb0206861e8783f13871b2a4927b3cee5b6208f83a00b7b350ae7a1b4d4bfb`, também em `yocto/meta-ai35g/recipes-core/ai35g-daemons/files/release.pub`.
+
+## Instalação e rollback
+
+1. O daemon verifica bateria (mínimo 15%, ou carregando) e espaço livre antes de baixar.
+2. Se faltar espaço, o app mostra "Liberar espaço". A limpeza só acontece com dois toques de confirmação e apaga apenas os backups antigos conhecidos (`asteroidos-work.ext4`, `asteroidos-prev.ext4`) e restos de downloads em `update/`.
+3. O rootfs atual é renomeado para `asteroidos-prev.ext4` e o novo assume `asteroidos.ext4`. O boot atual é copiado para `ai35g-boot-prev.img` antes de gravar a partição `boot` (`/dev/mmcblk0p32`), e a gravação é lida de volta para conferir o SHA-256.
+4. Antes de pedir reinício, o daemon cria `/mnt/sdcard/.ai35g-test-boot` e apaga `/mnt/sdcard/adb_ok`. No próximo boot o initramfs arma o `/wd 120 /sdcard/adb_ok`.
+5. Quando o sistema novo chega ao `graphical.target`, o `ai35g-boot-ok.service` cria `/mnt/sdcard/adb_ok` e remove a flag. O watchdog é desarmado.
+6. Se o boot novo não chegar ao graphical target em 120 s, o watchdog manda o relógio para o TWRP. Lá dá para devolver `asteroidos-prev.ext4` para `asteroidos.ext4` e regravar `ai35g-boot-prev.img` em `boot` antes de reiniciar.
+
+O estado da versão instalada fica em `/mnt/sdcard/media/0/.ai35g-updater/state.json` (sobrevive à troca do rootfs). O app usa esse arquivo, e `/etc/ai35g-version` como fallback.
+
+## Configuração
+
+`/etc/ai35g-updater/config.json`:
+
+```json
+{
+  "channel": "stable",
+  "base_url": "https://github.com/vituxdxd/ai35g-linux/releases/latest/download",
+  "allow_insecure_http": false,
+  "public_key_file": "/etc/ai35g-updater/release.pub"
+}
+```
+
+Os canais previstos são `stable`, `nightly` e `testing`. O manifesto precisa declarar o mesmo canal configurado. `base_url` aponta para a pasta de assets da release; em testes locais dá para apontar para um servidor HTTP e ligar `allow_insecure_http`, mas a assinatura continua obrigatória.
+
+## Publicando uma release assinada
+
+O `scripts/make-release-manifest.py` gera o manifesto com `schema: 2`, `kind` (`boot`/`rootfs`), hashes das imagens compactadas e, quando o `zstd` está instalado, também `raw_size_bytes` e `raw_sha256` das imagens descompactadas:
 
 ```sh
 python3 scripts/make-release-manifest.py \
   --release-dir /caminho/da/release \
-  --version v2026.12.26-k7.4-b108 \
+  --version v2027.01.10-k7.4-v139 \
   --channel stable \
-  --kernel-version "7.4.0-ai35g" \
-  --notes "Bring-up WCN, audio, GNSS e decoder VSP V4L2 H.264"
-```
-
-Os canais previstos são `stable`, `nightly` e `testing`. Um cliente no relógio pode consultar `https://github.com/vituxdxd/ai35g-linux/releases/latest/download/manifest.json` (ou uma tag fixa por canal) e comparar o campo `version` com o instalado localmente.
-
-## Assinatura com Ed25519
-
-Antes de ligar atualização automática no relógio, o `manifest.json` deve ser assinado com uma chave Ed25519 (`minisign` ou `openssl pkeyutl -sign`) e publicado junto com `manifest.json.sig`. A chave privada fica fora do repositório (por exemplo nos Secrets do GitHub Actions ou na máquina do mantenedor). A chave pública vai em `/etc/ai35g-updater/release.pub` dentro da imagem.
-
-Um futuro binário em Rust (`ai35g-updater`) pode seguir este fluxo:
-
-1. Baixar `manifest.json` e `manifest.json.sig`.
-2. Validar a assinatura Ed25519 antes de ler qualquer URL ou hash.
-3. Baixar apenas os artefatos que mudaram (`boot` e/ou `ext4`) para `/mnt/sdcard/media/0/update/`.
-4. Conferir o SHA-256 de cada arquivo descompactado.
-5. Trocar o `asteroidos.ext4` preservando o anterior como `asteroidos-prev.ext4`, criar `/mnt/sdcard/.ai35g-test-boot` para ativar o watchdog de 120 segundos e gravar `boot` (`p32`).
-6. Se o boot novo não criar `/mnt/sdcard/adb_ok`, o `/wd` cai no TWRP, onde dá para reverter o arquivo anterior. Em boots normais, o flag é removido após a validação.
-
-## Publicação manual via `gh`
-
-Enquanto o `ai35g-updater` não existe, a publicação sai pelo `gh`:
-
-```sh
-gh release create v2026.12.26-k7.4-b108 \
-  asteroid-boot.img.zst \
-  asteroidos.ext4.zst \
-  SHA256SUMS \
-  manifest.json \
-  --title "AI35G Linux 7.4 (b108)" \
+  --kernel-version "7.4.0-ai35g #16" \
   --notes-file release-notes.md
 ```
 
-No GitHub Pro dá para hospedar releases públicas com até 2 GiB por arquivo, proteger branches e rodar GitHub Actions para checar patches, auditar privacidade e gerar o `manifest.json` a cada tag. O build completo do Yocto continua mais viável numa VM dedicada com disco e RAM de sobra.
+Depois assine e confira:
+
+```sh
+python3 scripts/sign-release-manifest.py \
+  --manifest /caminho/da/release/manifest.json \
+  --key ~/ai35g-signing/release-ed25519.key \
+  --pubkey ~/ai35g-signing/release-ed25519.pub
+
+python3 scripts/sign-release-manifest.py \
+  --manifest /caminho/da/release/manifest.json \
+  --sig /caminho/da/release/manifest.json.sig \
+  --pubkey ~/ai35g-signing/release-ed25519.pub --verify
+```
+
+O arquivo `manifest.json.sig` tem 64 bytes crus da assinatura Ed25519. A assinatura cobre a mensagem `ai35g-release-manifest-v1\n` mais o conteúdo do `manifest.json`, então qualquer mudança no manifesto invalida a assinatura.
+
+No relógio também dá para conferir um manifesto avulso:
+
+```sh
+ai35g-updater verify manifest.json manifest.json.sig /etc/ai35g-updater/release.pub
+```
+
+Publicação com `gh`:
+
+```sh
+gh release create v2027.01.10-k7.4-v139 \
+  asteroid-boot.img.zst asteroidos.ext4.zst \
+  manifest.json manifest.json.sig SHA256SUMS \
+  --title "AI35G Linux 7.4 (v139)" --notes-file release-notes.md
+```
+
+Se a chave for trocada, atualize `release.pub` no repositório e em `/etc/ai35g-updater/release.pub` antes de publicar a release seguinte.

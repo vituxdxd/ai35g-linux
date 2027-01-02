@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Monitor
+Name[pt_BR]=Monitor
+GenericName=Task Manager
+GenericName[pt_BR]=Gerenciador de tarefas
+Comment=View and manage running processes
+Comment[pt_BR]=Veja e gerencie os processos em execução
+Icon=ai35g-top
+Exec=/usr/bin/ai35g-top
+Terminal=false
+Categories=System;Monitor;
+Keywords=system;process;task;monitor;htop;

@@ -14,10 +14,21 @@ SRC_URI = " \
     file:///srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-powerd \
     file:///srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-crownd \
     file:///srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-sensord \
+    file:///srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-localed \
+    file:///srv/ai35g/updater/target/aarch64-unknown-linux-gnu/release/ai35g-updaterd \
+    file:///srv/ai35g/updater/target/aarch64-unknown-linux-gnu/release/ai35g-updater \
+    file:///srv/ai35g/single-instance/target/aarch64-unknown-linux-gnu/release/libsingle_instance.so \
+    file:///srv/ai35g/apps/ai35g-top/target/aarch64-unknown-linux-gnu/release/ai35g-top \
+    file:///srv/ai35g/apps/ai35g-media/target/aarch64-unknown-linux-gnu/release/ai35g-media \
+    file:///srv/ai35g/apps/ai35g-updates/target/aarch64-unknown-linux-gnu/release/ai35g-updates \
     file://ai35g-propd.service \
     file://ai35g-powerd.service \
     file://ai35g-crownd.service \
     file://ai35g-sensord.service \
+    file://ai35g-localed.service \
+    file://ai35g-updaterd.service \
+    file://ai35g-boot-ok.service \
+    file://ai35g-boot-ok.sh \
     file://ai35g-usb-adb.service \
     file://ai35g-extract-fw.service \
     file://ai35g-wcn-init.service \
@@ -34,12 +45,24 @@ SRC_URI = " \
     file://ai35g-ntp.conf \
     file://99-ai35g-persistent.conf \
     file://booster-asteroid-qt6-restart.conf \
+    file://config.json \
+    file://release.pub \
+    file://ai35g-version \
+    file://ai35g-top.svg \
+    file://ai35g-media.svg \
+    file://ai35g-updates.desktop \
+    file://ai35g-updates.svg \
+    file://mpv.desktop \
+    file://htop.desktop \
 "
 S = "${UNPACKDIR}"
 
 SYSTEMD_SERVICE:${PN} = " \
     ai35g-powerd.service \
     ai35g-crownd.service \
+    ai35g-localed.service \
+    ai35g-updaterd.service \
+    ai35g-boot-ok.service \
     ai35g-usb-adb.service \
     ai35g-extract-fw.service \
     ai35g-wcn-init.service \
@@ -60,18 +83,31 @@ do_install() {
                ${D}${sysconfdir}/tmpfiles.d \
                ${D}${sysconfdir}/wpa_supplicant \
                ${D}${sysconfdir}/connman \
+               ${D}${sysconfdir}/ai35g-updater \
+               ${D}${datadir}/applications \
+               ${D}${datadir}/icons/hicolor/scalable/apps \
+               ${D}${datadir}/asteroid-launcher/applauncher \
                ${D}${nonarch_base_libdir}/firmware
 
     install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-propd ${D}${bindir}/ai35g-propd
     install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-powerd ${D}${bindir}/ai35g-powerd
     install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-crownd ${D}${bindir}/ai35g-crownd
     install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-sensord ${D}${bindir}/ai35g-sensord
+    install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-localed ${D}${bindir}/ai35g-localed
+    install -m 0755 ${UNPACKDIR}/srv/ai35g/updater/target/aarch64-unknown-linux-gnu/release/ai35g-updaterd ${D}${bindir}/ai35g-updaterd
+    install -m 0755 ${UNPACKDIR}/srv/ai35g/updater/target/aarch64-unknown-linux-gnu/release/ai35g-updater ${D}${bindir}/ai35g-updater
+    install -m 0755 ${UNPACKDIR}/srv/ai35g/single-instance/target/aarch64-unknown-linux-gnu/release/libsingle_instance.so ${D}${bindir}/single-instance
+    install -m 0755 ${UNPACKDIR}/srv/ai35g/apps/ai35g-top/target/aarch64-unknown-linux-gnu/release/ai35g-top ${D}${bindir}/ai35g-top
+    install -m 0755 ${UNPACKDIR}/srv/ai35g/apps/ai35g-media/target/aarch64-unknown-linux-gnu/release/ai35g-media ${D}${bindir}/ai35g-media
+    install -m 0755 ${UNPACKDIR}/srv/ai35g/apps/ai35g-updates/target/aarch64-unknown-linux-gnu/release/ai35g-updates ${D}${bindir}/ai35g-updates
     install -m 0755 ${UNPACKDIR}/ai35g-usb-adb.sh ${D}${bindir}/ai35g-usb-adb.sh
     install -m 0755 ${UNPACKDIR}/ai35g-extract-fw.sh ${D}${bindir}/ai35g-extract-fw.sh
     install -m 0755 ${UNPACKDIR}/ai35g-pmsys-load.py ${D}${bindir}/ai35g-pmsys-load.py
+    install -m 0755 ${UNPACKDIR}/ai35g-boot-ok.sh ${D}${bindir}/ai35g-boot-ok.sh
 
     for svc in ai35g-propd.service ai35g-powerd.service ai35g-crownd.service \
-               ai35g-sensord.service \
+               ai35g-sensord.service ai35g-localed.service ai35g-updaterd.service \
+               ai35g-boot-ok.service \
                ai35g-usb-adb.service ai35g-extract-fw.service ai35g-wcn-init.service \
                ai35g-pmsys-load.service ai35g-tuning.service; do
         install -m 0644 ${UNPACKDIR}/$svc ${D}${systemd_system_unitdir}/$svc
@@ -85,6 +121,16 @@ do_install() {
     install -m 0644 ${UNPACKDIR}/booster-asteroid-qt6-restart.conf ${D}${sysconfdir}/systemd/user/booster-asteroid-qt6.service.d/restart.conf
     install -m 0644 ${UNPACKDIR}/ai35g-timed.conf ${D}${sysconfdir}/tmpfiles.d/ai35g-timed.conf
     install -m 0644 ${UNPACKDIR}/ai35g_wcn_cali.bin ${D}${nonarch_base_libdir}/firmware/ai35g_wcn_cali.bin
+    install -m 0644 ${UNPACKDIR}/config.json ${D}${sysconfdir}/ai35g-updater/config.json
+    install -m 0644 ${UNPACKDIR}/release.pub ${D}${sysconfdir}/ai35g-updater/release.pub
+    install -m 0644 ${UNPACKDIR}/ai35g-version ${D}${sysconfdir}/ai35g-version
+
+    install -m 0644 ${UNPACKDIR}/ai35g-top.svg ${D}${datadir}/icons/hicolor/scalable/apps/ai35g-top.svg
+    install -m 0644 ${UNPACKDIR}/ai35g-media.svg ${D}${datadir}/icons/hicolor/scalable/apps/ai35g-media.svg
+    install -m 0644 ${UNPACKDIR}/ai35g-updates.desktop ${D}${datadir}/applications/ai35g-updates.desktop
+    install -m 0644 ${UNPACKDIR}/ai35g-updates.svg ${D}${datadir}/icons/hicolor/scalable/apps/ai35g-updates.svg
+    install -m 0644 ${UNPACKDIR}/mpv.desktop ${D}${datadir}/applications/mpv.desktop
+    install -m 0644 ${UNPACKDIR}/htop.desktop ${D}${datadir}/applications/htop.desktop
 
     # Mask legacy usb-moded/init_gfs so ai35g-usb-adb keeps FunctionFS ADB alive reliably
     ln -sf /dev/null ${D}${sysconfdir}/systemd/system/init_gfs.service
@@ -94,4 +140,4 @@ do_install() {
     ln -sf /dev/null ${D}${sysconfdir}/systemd/system/android-tools-adbd.service
 }
 
-FILES:${PN} = "${bindir}/* ${systemd_system_unitdir}/* ${sysconfdir}/* ${nonarch_base_libdir}/firmware/*"
+FILES:${PN} = "${bindir}/* ${systemd_system_unitdir}/* ${sysconfdir}/* ${datadir}/applications/* ${datadir}/icons/hicolor/scalable/apps/* ${nonarch_base_libdir}/firmware/*"

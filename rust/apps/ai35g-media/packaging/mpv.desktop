@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MPV Media Player
+Comment=Play music and videos from the watch storage
+Comment[pt_BR]=Reproduza músicas e vídeos do armazenamento do relógio
+Exec=/usr/bin/ai35g-media
+Icon=mpv
+Terminal=false
+Categories=AudioVideo;Audio;Video;Player;
+StartupNotify=false
+X-Asteroid-Center-Color=#6380F1
+X-Asteroid-Outer-Color=#05070C

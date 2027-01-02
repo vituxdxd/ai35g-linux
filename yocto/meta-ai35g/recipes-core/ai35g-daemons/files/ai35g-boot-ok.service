@@ -1,0 +1,11 @@
+[Unit]
+Description=AI35G confirm successful boot after an update
+After=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ai35g-boot-ok.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

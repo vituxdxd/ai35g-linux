@@ -1,0 +1,13 @@
+[Unit]
+Description=AI35G Locale Persistence Bridge (Rust)
+After=dbus.service systemd-localed.service
+Before=asteroid-launcher.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ai35g-localed
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

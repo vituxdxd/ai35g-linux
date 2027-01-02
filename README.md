@@ -30,6 +30,15 @@ O kernel rodando hoje no relógio é o `v138 #15`, construído com os 30 patches
 | Hora e rede | `systemd-timesyncd` e ConnMan usam `pool.ntp.org`; `tmpfiles.d/ai35g-timed.conf` garante `/var/lib/timed/shared_events`. Nenhuma credencial de rede vai na imagem |
 | USB ADB | FunctionFS sob `ai35g-usb-adb.service`, com parada síncrona do canal DMA no `sprd_musbhsdma` (corrige o Oops que derrubava o `adbd`) |
 
+## Correções e apps desta rodada
+
+- O idioma escolhido em Configurações agora persiste depois de reiniciar: o `pt_BR` entrou na imagem e o `ai35g-localed` grava a escolha em `/etc/locale.conf` e no ambiente do usuário.
+- Atalhos de apps e o botão de Configurações do painel rápido reabrem a janela que já está aberta em vez de não fazer nada. O `single-instance` foi reescrito em Rust e o applauncher QML ativa a janela existente.
+- O MPV Media Player virou o app Rust `ai35g-media`, com lista de músicas e vídeos do armazenamento e reprodução pelo `mpv` em tela cheia ou só áudio.
+- O HTOP virou o app Rust `ai35g-top` (Monitor), com processos, CPU, memória, temperatura e bateria, e opção de encerrar processos do usuário.
+- A bússola mostra a direção normalmente com `needs_calibration = 1` no `primaryuse.conf` do sensorfw.
+- O canal de atualizações assinado por Ed25519 está implementado em Rust (`ai35g-updaterd`, `ai35g-updates` e `ai35g-updater`). O passo a passo de publicação e recuperação está em [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md).
+
 ## O que ainda falta testar ou corrigir
 
 Nem tudo está fechado. Se você for instalar agora, conte com os pontos abaixo:
@@ -37,11 +46,11 @@ Nem tudo está fechado. Se você for instalar agora, conte com os pontos abaixo:
 - Autonomia real em standby prolongado fora do cabo USB: o wake precoce de 2 s causado pelo `+ARMLOG: 1` do Marlin2 foi corrigido e o `mem=deep` já dorme o ciclo inteiro com `ap_deep=+1` e `pub_deep=+1`, mas ainda falta medir a taxa de descarga em horas de uso fora do carregador.
 - `print_hex_dump` no `sprd_dsi_dump_regs()` ainda usa `KERN_INFO` (imprime 16 linhas hex por dump mesmo após o `pr_debug` no cabeçalho do `0030`); fica pendente trocar para `KERN_DEBUG`.
 - Fix de satélite GPS ao ar livre (`$GPGGA`/`$GNRMC`): dentro de casa já chegam dados RF, mas não testei a céu aberto.
-- Contagem de passos caminhando (`SC7A22`) e calibração hard-iron da bússola (`AF6837`).
-- Sensor cardíaco/PPG e sensor de brilho automático: não responderam no I2C mesmo com `vddsim2` ligado. A imagem de fábrica também marca `jx.heartrate=false`.
+- Contagem de passos ao caminhar (`SC7A22`) e calibração da bússola em movimento: a direção já aparece, mas ainda falta validar a calibração fora do repouso.
+- Sensor cardíaco/PPG e sensor de brilho automático: não responderam no I2C mesmo com `vddsim2` ligado, e a imagem de fábrica marca `jx.heartrate=false`. O app de batimentos saiu do menu; o sensor de luz continua indisponível.
 - Reset USB bruto pelo host (`USBDEVFS_RESET`) pode deixar o ADB offline até reiniciar o relógio.
 - O `mpv` em 1080p perde frames (`21/60` no teste) por causa da cópia CPU para GPU no Mali-T820. Até 720p roda sem drops.
-- Ainda não implementei o `ai35g-updater` (atualização automática assinada por Ed25519), documentado em [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md).
+- Testar a troca real de rootfs e boot do canal de atualizações com uma release nova assinada. O download, a conferência de assinatura e hashes e a rejeição de imagem inválida já foram testados no relógio.
 
 ## Próximos projetos em Rust
 
@@ -60,7 +69,7 @@ Português (BR):
 - [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md): mesmo passo a passo adaptado para Windows com PowerShell (`winget`, `Get-FileHash`, `adb pull` seguro e corte do `pm_sys` em PowerShell).
 - [docs/KERNEL-CHANGES.md](docs/KERNEL-CHANGES.md): referência completa dos 30 patches sobre o Linux 7.4.0 mainline, drivers criados, tuning do DW99, deep sleep e correções de DPU/GPU.
 - [docs/upstream-bugs.md](docs/upstream-bugs.md): bugs reais do Linux 7.4.0 encontrados no bring-up e notas para envio upstream.
-- [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md): desenho do canal de atualizações via GitHub Releases e assinatura Ed25519.
+- [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md): canal de atualizações via GitHub Releases com assinatura Ed25519, daemon, CLI, app no relógio e recuperação.
 - [docs/clean-image-2026-12-23.md](docs/clean-image-2026-12-23.md): registro histórico da primeira imagem rootfs limpa.
 
 English:
@@ -95,8 +104,11 @@ Hashes das imagens descompactadas:
 ## Estrutura do repositório
 
 - `patches/`: 30 patches em formato `git format-patch` / diff unificado para Linux 7.4.0, mais o fragmento `patches/ai35g-dw99-opt.fragment`.
-- `scripts/`: `force-twrp.sh` (grava `boot-recovery` em `misc`/`mmcblk0p4` via `adb` ou gera `misc-recovery.bin` para `spd_dump`), `ai35g-extract-fw.sh`, `make-release-manifest.py`, `pack_k74.py`, `shim.S`, `rootfs-init.sh`, `wd.c`, `ai35g-usb-adb.sh` e `ai35g-sprddtb.rs`.
-- `rust/daemons/`: `ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`, `ai35g-bootimg` e `ai35g-sprddtb`.
+- `scripts/`: `force-twrp.sh` (grava `boot-recovery` em `misc`/`mmcblk0p4` via `adb` ou gera `misc-recovery.bin` para `spd_dump`), `ai35g-extract-fw.sh`, `make-release-manifest.py`, `sign-release-manifest.py`, `pack_k74.py`, `shim.S`, `rootfs-init.sh`, `wd.c`, `ai35g-usb-adb.sh` e `ai35g-sprddtb.rs`.
+- `rust/daemons/`: `ai35g-propd`, `ai35g-powerd`, `ai35g-crownd`, `ai35g-sensord`, `ai35g-localed`, `ai35g-bootimg` e `ai35g-sprddtb`.
+- `rust/updater/`: `ai35g-updaterd` (daemon root), `ai35g-updater` (CLI) e a biblioteca de assinatura/hashes/descompressão.
+- `rust/apps/`: `ai35g-top` (Monitor), `ai35g-media` (MPV Player) e `ai35g-updates` (Atualizações), todos em `eframe` 0.38.
+- `rust/plugins/single-instance/`: substituto em Rust do helper `single-instance` do mapplauncherd.
 - `rust/tools/`: utilitários de teste (`vtouch`, `evread`, `touchdump`).
 - `yocto/meta-ai35g/`: camada BSP avulsa, sem fork do AsteroidOS. Instruções em [yocto/README.md](yocto/README.md).
 - `rootfs/`: arquivos de referência de configuração e watchface.
