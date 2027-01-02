@@ -44,10 +44,18 @@ fn set_error(shared: &Arc<Shared>, msg: String) {
 }
 
 fn required_artifacts(manifest: &Manifest, installed: &InstalledState, current_version: &str) -> Vec<ManifestArtifact> {
-    let version_diff = manifest.version != current_version;
+    if manifest.version != current_version {
+        return manifest.artifacts.iter().cloned().collect();
+    }
+    // Same version: only flag artifacts when we already recorded component
+    // hashes and they differ. A clean v138 install has no state file yet, so
+    // version equality means up to date instead of offering a reinstall.
+    if installed.components.is_empty() {
+        return Vec::new();
+    }
     manifest.artifacts.iter().filter(|a| {
         let k = a.resolved_kind();
-        version_diff || installed.components.get(&k) != Some(&a.sha256)
+        installed.components.get(&k) != Some(&a.sha256)
     }).cloned().collect()
 }
 
