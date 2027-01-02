@@ -14,28 +14,30 @@ use std::time::{Duration, UNIX_EPOCH};
 use eframe::egui::scroll_area::{DragScroll, ScrollSource};
 use eframe::egui::text::{Galley, LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Rect, Stroke, Vec2, pos2, vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Frame, Margin, Rect, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
 };
+
+mod asteroid_ui;
 
 // ---------------------------------------------------------------------------
 // Theme
 // ---------------------------------------------------------------------------
 
-const BG: Color32 = Color32::from_rgb(0x05, 0x07, 0x0C);
-const CARD: Color32 = Color32::from_rgb(0x10, 0x14, 0x1F);
-const CARD_ALT: Color32 = Color32::from_rgb(0x16, 0x1D, 0x2D);
-const RIM: Color32 = Color32::from_rgb(0x25, 0x30, 0x48);
-const TEXT: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
-const MUTED: Color32 = Color32::from_rgb(0x93, 0xA1, 0xB5);
-const INDIGO: Color32 = Color32::from_rgb(0x63, 0x66, 0xF1);
-const CYAN: Color32 = Color32::from_rgb(0x38, 0xBD, 0xF8);
-const EMERALD: Color32 = Color32::from_rgb(0x10, 0xB9, 0x81);
-const CORAL: Color32 = Color32::from_rgb(0xF4, 0x3F, 0x5E);
+const PALETA: asteroid_ui::Palette = asteroid_ui::MEDIA;
 
-// Safe margins for the 68 px rounded AMOLED corners (412x502).
+// Safe margins for the 68 px rounded AMOLED corners (412x502). The bottom 30 px
+// also stay clear of the compositor Recents handle (x=66..346, y=476..502).
 const MARGIN_X: i8 = 24;
-const MARGIN_TOP: i8 = 20;
-const MARGIN_BOTTOM: i8 = 24;
+const MARGIN_BOTTOM: i8 = 30;
+// Gap between the list and the now-playing bottom dock (the dock itself keeps
+// its own 30 px bottom margin).
+const MARGIN_BOTTOM_DOCK: i8 = 8;
+
+// Transparent pill border (white ~35%), used on filter tabs, sort chip and the
+// stop button. Active states use a brighter outline.
+const PILL_BORDER_ALPHA: u8 = 89;
+const PILL_BORDER_ACTIVE_ALPHA: u8 = 140;
 
 // ---------------------------------------------------------------------------
 // Media catalog
@@ -46,7 +48,6 @@ const MAX_ITEMS: usize = 500;
 const MAX_DEPTH: usize = 4;
 const MAX_VISITED: usize = 60_000;
 const ROW_H: f32 = 60.0_f32;
-const ROW_GAP: f32 = 8.0_f32;
 
 const AUDIO_EXTS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "m4b"];
 const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "webm", "3gp", "avi", "mov"];
@@ -60,7 +61,14 @@ const COMMON_DIRS: &[&str] = &[
     "recordings",
     "telegram",
 ];
-const SKIP_DIRS: &[&str] = &["android", "twrp", "app", "ankidroid", "snapchat", "snaptube"];
+const SKIP_DIRS: &[&str] = &[
+    "android",
+    "twrp",
+    "app",
+    "ankidroid",
+    "snapchat",
+    "snaptube",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MediaKind {
@@ -315,7 +323,13 @@ fn scan_media(shared: &Arc<Mutex<ScanState>>) -> ScanOutcome {
     }
 }
 
-fn begin_scan(shared: &Arc<Mutex<ScanState>>, ctx: egui::Context) {
+fn clear_notice(play: &Arc<Mutex<PlayState>>) {
+    if let Ok(mut g) = play.lock() {
+        g.notice = None;
+    }
+}
+
+fn begin_scan(shared: &Arc<Mutex<ScanState>>, play: &Arc<Mutex<PlayState>>, ctx: egui::Context) {
     {
         let Ok(mut g) = shared.lock() else {
             return;
@@ -326,6 +340,7 @@ fn begin_scan(shared: &Arc<Mutex<ScanState>>, ctx: egui::Context) {
         g.scanning = true;
         g.found = 0;
     }
+    clear_notice(play);
     let shared2 = Arc::clone(shared);
     std::thread::spawn(move || {
         let outcome = scan_media(&shared2);
@@ -537,42 +552,9 @@ struct MediaApp {
 
 impl MediaApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG;
-        visuals.window_fill = BG;
-        visuals.widgets.noninteractive.bg_fill = CARD;
-        visuals.widgets.inactive.bg_fill = CARD_ALT;
-        visuals.widgets.hovered.bg_fill = CARD_ALT;
-        visuals.widgets.active.bg_fill = INDIGO;
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        cc.egui_ctx.set_visuals(visuals);
-        cc.egui_ctx.options_mut(|opts| {
-            opts.input_options.max_click_dist = 24.0_f32;
-        });
-
-        // Noto Sans on top of egui 0.38's skrifa renderer (same as Muse Watch):
-        // crisp stems and full PT-BR accents on the Mali-T820.
-        for path in [
-            "/usr/share/fonts/NotoSans-Regular.ttf",
-            "/usr/share/fonts/OpenSans-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        ] {
-            if let Ok(bytes) = fs::read(path) {
-                let mut fonts = egui::FontDefinitions::default();
-                fonts.font_data.insert(
-                    "ai35g_sans".to_owned(),
-                    Arc::new(egui::FontData::from_owned(bytes)),
-                );
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, "ai35g_sans".to_owned());
-                cc.egui_ctx.set_fonts(fonts);
-                break;
-            }
-        }
+        // AsteroidOS-native fonts (Noto Sans + SemiCondensed Light/Bold),
+        // transparent panels and touch-friendly click handling.
+        asteroid_ui::setup(&cc.egui_ctx);
 
         let scan = Arc::new(Mutex::new(ScanState::default()));
         let play = Arc::new(Mutex::new(PlayState::default()));
@@ -582,7 +564,7 @@ impl MediaApp {
         let mctx = cc.egui_ctx.clone();
         std::thread::spawn(move || monitor_loop(weak, mctx));
 
-        begin_scan(&scan, cc.egui_ctx.clone());
+        begin_scan(&scan, &play, cc.egui_ctx.clone());
 
         let mut app = Self {
             lang: Lang::detect(),
@@ -686,7 +668,7 @@ impl MediaApp {
 
 impl eframe::App for MediaApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        asteroid_ui::clear_color(PALETA)
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -704,6 +686,9 @@ impl eframe::App for MediaApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Static FlatMesh background, painted before any panel or widget.
+        asteroid_ui::paint_background(ui.ctx(), PALETA);
+
         let lang = self.lang;
         let play_snap = self.play_snapshot();
 
@@ -711,11 +696,11 @@ impl eframe::App for MediaApp {
         if play_snap.playing {
             egui::Panel::bottom("media-now-playing")
                 .show_separator_line(false)
-                .frame(Frame::new().fill(BG).inner_margin(Margin {
+                .frame(Frame::new().inner_margin(Margin {
                     left: MARGIN_X,
                     right: MARGIN_X,
-                    top: 4,
-                    bottom: 20,
+                    top: 6,
+                    bottom: MARGIN_BOTTOM,
                 }))
                 .show(ui, |ui| {
                     stop_clicked = now_playing_bar(ui, lang, &play_snap);
@@ -726,21 +711,29 @@ impl eframe::App for MediaApp {
         let mut new_filter: Option<Filter> = None;
         let mut new_sort: Option<SortMode> = None;
         let mut clicked_idx: Option<usize> = None;
+        let bottom_margin = if play_snap.playing {
+            MARGIN_BOTTOM_DOCK
+        } else {
+            MARGIN_BOTTOM
+        };
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin {
+            .frame(Frame::new().inner_margin(Margin {
                 left: MARGIN_X,
                 right: MARGIN_X,
-                top: MARGIN_TOP,
-                bottom: MARGIN_BOTTOM,
+                top: 0,
+                bottom: bottom_margin,
             }))
             .show(ui, |ui| {
-                refresh = header_row(ui, lang, self.scan_scanning);
-                ui.add_space(10.0);
-                if let Some(f) = filter_row(ui, lang, self.filter) {
-                    new_filter = Some(f);
+                let _ = asteroid_ui::paint_header(ui, "MPV Player");
+                ui.add_space(6.0);
+                let (filter_clicked, refresh_clicked) =
+                    controls_row(ui, lang, self.filter, self.scan_scanning);
+                if filter_clicked.is_some() {
+                    new_filter = filter_clicked;
                 }
-                ui.add_space(10.0);
+                refresh = refresh_clicked;
+                ui.add_space(8.0);
                 if meta_row(
                     ui,
                     lang,
@@ -753,14 +746,14 @@ impl eframe::App for MediaApp {
                 ) {
                     new_sort = Some(self.sort_mode.next());
                 }
-                ui.add_space(6.0);
+                ui.add_space(4.0);
 
                 if let Some(notice) = &play_snap.notice {
                     notice_banner(ui, lang, notice);
                     ui.add_space(8.0);
                 }
 
-                let list_h = ui.available_height().max(100.0);
+                let list_h = ui.available_height().max(0.0);
                 egui::ScrollArea::vertical()
                     .id_salt("media-list")
                     .max_height(list_h)
@@ -786,10 +779,9 @@ impl eframe::App for MediaApp {
                                     if media_row(ui, lang, item) {
                                         clicked_idx = Some(idx);
                                     }
-                                    ui.add_space(ROW_GAP);
                                 }
                             }
-                            ui.add_space(4.0);
+                            ui.add_space(8.0);
                         }
                     });
             });
@@ -804,8 +796,11 @@ impl eframe::App for MediaApp {
             self.sort_mode = s;
             self.rebuild_visible();
         }
+        if filter_changed || sort_changed {
+            clear_notice(&self.play);
+        }
         if refresh && !self.scan_scanning {
-            begin_scan(&self.scan, ui.ctx().clone());
+            begin_scan(&self.scan, &self.play, ui.ctx().clone());
         }
         if stop_clicked {
             stop_playback(&self.play);
@@ -816,12 +811,7 @@ impl eframe::App for MediaApp {
             }
         }
         // State changes applied after painting need one more pass to show up.
-        if stop_clicked
-            || clicked_idx.is_some()
-            || refresh
-            || filter_changed
-            || sort_changed
-        {
+        if stop_clicked || clicked_idx.is_some() || refresh || filter_changed || sort_changed {
             ui.ctx().request_repaint();
         }
     }
@@ -878,197 +868,212 @@ fn count_label(lang: Lang, n: usize) -> String {
     }
 }
 
+const CONTROL_ROW_H: f32 = 44.0_f32;
+const TAB_H: f32 = 42.0_f32;
+const TAB_GAP: f32 = 8.0_f32;
+const REFRESH_SIZE: f32 = 44.0_f32;
+const META_H: f32 = 40.0_f32;
+const SORT_CHIP_H: f32 = 36.0_f32;
+const DISC_SIZE: f32 = 40.0_f32;
+const EMPTY_DISC_SIZE: f32 = 84.0_f32;
+
+fn layout_wrapped(
+    ui: &egui::Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+    max_rows: usize,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::simple(text.to_owned(), font, color, max_width);
+    job.wrap = TextWrapping {
+        max_width,
+        max_rows,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
+
 fn paint_refresh(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32, angle: f32) {
     let start = angle;
     let end = angle + 4.7_f32;
-    let n = 20;
+    let n = 24;
+    let stroke = Stroke::new(2.0_f32, col);
     let mut pts: Vec<egui::Pos2> = Vec::with_capacity(n + 1);
     for i in 0..=n {
         let a = start + (end - start) * (i as f32) / (n as f32);
         pts.push(c + vec2(a.cos() * r, a.sin() * r));
     }
-    p.add(egui::Shape::line(pts, Stroke::new(1.8_f32, col)));
+    p.add(egui::Shape::line(pts, stroke));
 
     let tip = c + vec2(end.cos() * r, end.sin() * r);
     let tangent = vec2(-end.sin(), end.cos());
     let normal = vec2(end.cos(), end.sin());
-    let back = tip - tangent * 5.0_f32;
-    p.line_segment([tip, back + normal * 4.0_f32], Stroke::new(1.8_f32, col));
-    p.line_segment([tip, back - normal * 4.0_f32], Stroke::new(1.8_f32, col));
+    let back = tip - tangent * (r * 0.85_f32);
+    let wing = r * 0.62_f32;
+    p.line_segment([tip, back + normal * wing], stroke);
+    p.line_segment([tip, back - normal * wing], stroke);
 }
 
-fn paint_note(p: &egui::Painter, c: egui::Pos2, col: Color32, scale: f32) {
-    let s = scale;
+fn paint_note(p: &egui::Painter, c: egui::Pos2, size: f32, col: Color32) {
+    let s = (size / 20.0_f32).max(0.6_f32);
     let head = pos2(c.x - 3.5_f32 * s, c.y + 5.5_f32 * s);
     p.circle_filled(head, 3.3_f32 * s, col);
     let stem_x = head.x + 3.1_f32 * s;
+    let stroke = Stroke::new((1.9_f32 * s).max(1.4_f32), col);
     p.line_segment(
         [
             pos2(stem_x, head.y - 0.5_f32 * s),
             pos2(stem_x, c.y - 8.0_f32 * s),
         ],
-        Stroke::new(1.9_f32 * s, col),
+        stroke,
     );
     p.line_segment(
         [
             pos2(stem_x, c.y - 8.0_f32 * s),
             pos2(stem_x + 6.0_f32 * s, c.y - 5.2_f32 * s),
         ],
-        Stroke::new(1.9_f32 * s, col),
+        stroke,
     );
 }
 
-fn paint_play(p: &egui::Painter, c: egui::Pos2, col: Color32) {
-    let pts = vec![
-        pos2(c.x - 4.5_f32, c.y - 6.5_f32),
-        pos2(c.x + 7.0_f32, c.y),
-        pos2(c.x - 4.5_f32, c.y + 6.5_f32),
-    ];
-    p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
-}
-
-fn paint_kind_badge(
+fn paint_kind_glyph(
     p: &egui::Painter,
     center: egui::Pos2,
-    size: f32,
     kind: MediaKind,
-    accent: Color32,
-    dim: bool,
+    size: f32,
+    col: Color32,
 ) {
-    let rect = Rect::from_center_size(center, vec2(size, size));
-    let radius = CornerRadius::same((size * 0.3_f32) as u8);
-    p.rect_filled(
-        rect,
-        radius,
-        accent.gamma_multiply(if dim { 0.32_f32 } else { 0.22_f32 }),
-    );
     match kind {
-        MediaKind::Audio => paint_note(p, center, accent, 1.0_f32),
-        MediaKind::Video => paint_play(p, center, accent),
+        MediaKind::Audio => paint_note(p, center, size, col),
+        MediaKind::Video => asteroid_ui::paint_icon(p, center, size, asteroid_ui::Icon::Play, col),
     }
 }
 
-fn header_row(ui: &mut egui::Ui, lang: Lang, scanning: bool) -> bool {
-    let w = ui.available_width();
-    let h = 42.0_f32;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
-
-    let p = ui.painter();
-    let title_g = p.layout_no_wrap("MPV".to_owned(), FontId::proportional(23.0_f32), TEXT);
-    let title_w = title_g.size().x;
-    p.galley(
-        pos2(rect.left(), rect.center().y - title_g.size().y * 0.5_f32),
-        title_g,
-        TEXT,
+fn controls_layout(row: Rect) -> (Rect, [Rect; 3]) {
+    let refresh = Rect::from_center_size(
+        pos2(row.right() - REFRESH_SIZE * 0.5, row.center().y),
+        vec2(REFRESH_SIZE, REFRESH_SIZE),
     );
-    p.text(
-        pos2(rect.left() + title_w + 7.0_f32, rect.center().y + 1.0_f32),
-        Align2::LEFT_CENTER,
-        "Player",
-        FontId::proportional(13.0_f32),
-        MUTED,
-    );
-
-    let bw = 112.0_f32;
-    let bh = 40.0_f32;
-    let btn_rect = Rect::from_min_size(
-        pos2(rect.right() - bw, rect.center().y - bh * 0.5_f32),
-        vec2(bw, bh),
-    );
-    let resp = ui.interact(
-        btn_rect,
-        ui.scope_id().with("refresh-btn"),
-        if scanning {
-            egui::Sense::hover()
-        } else {
-            egui::Sense::click()
-        },
-    );
-    let pressed = !scanning && resp.is_pointer_button_down_on();
-    let p = ui.painter();
-    let fill = if pressed { CARD_ALT } else { CARD };
-    p.rect_filled(btn_rect, CornerRadius::same(20), fill);
-    p.rect_stroke(
-        btn_rect,
-        CornerRadius::same(20),
-        Stroke::new(1.0_f32, RIM),
-        egui::StrokeKind::Inside,
-    );
-    let icon_col = if scanning { MUTED } else { CYAN };
-    let label_col = if scanning { MUTED } else { TEXT };
-    let icon_c = pos2(btn_rect.left() + 22.0_f32, btn_rect.center().y);
-    let spin = if scanning {
-        (ui.ctx().input(|i| i.time) as f32 * 4.0_f32) % std::f32::consts::TAU
-    } else {
-        0.0_f32
-    };
-    paint_refresh(p, icon_c, 6.0_f32, icon_col, spin);
-    p.text(
-        pos2(icon_c.x + 14.0_f32, btn_rect.center().y),
-        Align2::LEFT_CENTER,
-        lang.t("Atualizar", "Refresh"),
-        FontId::proportional(13.5_f32),
-        label_col,
-    );
-    !scanning && resp.clicked()
+    let tabs_right = refresh.left() - TAB_GAP;
+    let tab_w = ((tabs_right - row.left() - TAB_GAP * 2.0) / 3.0).max(1.0);
+    let tabs = std::array::from_fn(|i| {
+        let x = row.left() + i as f32 * (tab_w + TAB_GAP);
+        Rect::from_center_size(pos2(x + tab_w * 0.5, row.center().y), vec2(tab_w, TAB_H))
+    });
+    (refresh, tabs)
 }
 
-fn filter_row(ui: &mut egui::Ui, lang: Lang, current: Filter) -> Option<Filter> {
+fn controls_row(
+    ui: &mut Ui,
+    lang: Lang,
+    current: Filter,
+    scanning: bool,
+) -> (Option<Filter>, bool) {
     let w = ui.available_width();
-    let gap = 8.0_f32;
-    let h = 40.0_f32;
-    let cw = ((w - gap * 2.0_f32) / 3.0_f32).floor();
+    let (row, _) = ui.allocate_exact_size(vec2(w, CONTROL_ROW_H), Sense::hover());
+    let (refresh_rect, tab_rects) = controls_layout(row);
     let items = [
         (Filter::All, lang.t("Todos", "All")),
         (Filter::Audio, lang.t("Música", "Music")),
         (Filter::Video, lang.t("Vídeo", "Video")),
     ];
     let mut clicked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for (f, label) in items {
-            let (rect, resp) = ui.allocate_exact_size(vec2(cw, h), egui::Sense::click());
-            let active = f == current;
-            let pressed = resp.is_pointer_button_down_on();
-            let p = ui.painter();
-            let fill = if active {
-                if pressed {
-                    INDIGO.gamma_multiply(0.82_f32)
-                } else {
-                    INDIGO
-                }
-            } else if pressed {
-                CARD_ALT
+    for (i, (filter, label)) in items.into_iter().enumerate() {
+        let rect = tab_rects[i];
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with(("media-filter", i)),
+            Sense::click(),
+        );
+        let active = filter == current;
+        let pressed = resp.is_pointer_button_down_on();
+        let fill = if active || pressed {
+            asteroid_ui::disc_fill_active()
+        } else {
+            asteroid_ui::disc_fill()
+        };
+        let border_alpha = if active {
+            PILL_BORDER_ACTIVE_ALPHA
+        } else {
+            PILL_BORDER_ALPHA
+        };
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same((rect.height() * 0.5) as u8),
+            fill,
+            Stroke::new(1.0_f32, Color32::from_white_alpha(border_alpha)),
+            StrokeKind::Inside,
+        );
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            asteroid_ui::font_regular(15.0),
+            if active {
+                asteroid_ui::WHITE
             } else {
-                CARD
-            };
-            p.rect_filled(rect, CornerRadius::same(14), fill);
-            if !active {
-                p.rect_stroke(
-                    rect,
-                    CornerRadius::same(14),
-                    Stroke::new(1.0_f32, RIM),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            p.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(14.0_f32),
-                if active { Color32::WHITE } else { TEXT },
-            );
-            if resp.clicked() && !active {
-                clicked = Some(f);
-            }
+                asteroid_ui::text_muted()
+            },
+        );
+        if resp.clicked() && !active {
+            clicked = Some(filter);
         }
-    });
-    clicked
+    }
+
+    let refresh_resp = ui.interact(
+        refresh_rect,
+        ui.scope_id().with("media-refresh"),
+        if scanning {
+            Sense::hover()
+        } else {
+            Sense::click()
+        },
+    );
+    let pressed = !scanning && refresh_resp.is_pointer_button_down_on();
+    let disc_alpha = if scanning {
+        0.10_f32
+    } else if pressed {
+        0.32_f32
+    } else {
+        0.16_f32
+    };
+    let center = refresh_rect.center();
+    let scanning_angle = (ui.ctx().input(|i| i.time) as f32 * 3.2_f32) % std::f32::consts::TAU;
+    let p = ui.painter();
+    asteroid_ui::paint_circle_disc(
+        p,
+        center,
+        refresh_rect.width() * 0.5,
+        asteroid_ui::WHITE,
+        disc_alpha,
+    );
+    if scanning {
+        paint_refresh(
+            p,
+            center,
+            9.5_f32,
+            asteroid_ui::text_muted(),
+            scanning_angle,
+        );
+    } else {
+        asteroid_ui::paint_icon(
+            p,
+            center,
+            21.0_f32,
+            asteroid_ui::Icon::Refresh,
+            asteroid_ui::WHITE,
+        );
+    }
+    let refresh_clicked = !scanning && refresh_resp.clicked();
+    (clicked, refresh_clicked)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn meta_row(
-    ui: &mut egui::Ui,
+    ui: &mut Ui,
     lang: Lang,
     scanning: bool,
     found: usize,
@@ -1078,20 +1083,20 @@ fn meta_row(
     sort_mode: SortMode,
 ) -> bool {
     let w = ui.available_width();
-    let h = 32.0_f32;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(w, META_H), Sense::hover());
 
     let sort_text = format!("{}: {}", lang.t("Ordem", "Sort"), sort_mode.label(lang));
-    let sort_g = ui
-        .painter()
-        .layout_no_wrap(sort_text, FontId::proportional(12.5_f32), TEXT);
-    let chip_w = (sort_g.size().x + 24.0_f32).max(72.0_f32);
-    let chip_h = 32.0_f32;
-    let chip_rect = Rect::from_min_max(
-        pos2(rect.right() - chip_w, rect.center().y - chip_h * 0.5_f32),
-        pos2(rect.right(), rect.center().y + chip_h * 0.5_f32),
+    let sort_g = ui.painter().layout_no_wrap(
+        sort_text,
+        asteroid_ui::font_regular(12.5),
+        asteroid_ui::WHITE,
     );
-    let chip_resp = ui.interact(chip_rect, ui.scope_id().with("sort-chip"), egui::Sense::click());
+    let chip_w = (sort_g.size().x + 24.0_f32).max(80.0_f32);
+    let chip_rect = Rect::from_min_size(
+        pos2(rect.right() - chip_w, rect.center().y - SORT_CHIP_H * 0.5),
+        vec2(chip_w, SORT_CHIP_H),
+    );
+    let chip_resp = ui.interact(chip_rect, ui.scope_id().with("media-sort"), Sense::click());
     let pressed = chip_resp.is_pointer_button_down_on();
     let sorted_w = chip_resp.clicked();
 
@@ -1099,10 +1104,10 @@ fn meta_row(
     let left_col;
     if scanning {
         left_text = format!("{} {}", lang.t("Procurando...", "Scanning..."), found);
-        left_col = CYAN;
+        left_col = asteroid_ui::WHITE;
     } else if !scanned {
         left_text = String::new();
-        left_col = MUTED;
+        left_col = asteroid_ui::text_muted();
     } else {
         let mut s = count_label(lang, visible_count);
         if truncated {
@@ -1110,50 +1115,49 @@ fn meta_row(
             s.push_str(lang.t("limite atingido", "limit reached"));
         }
         left_text = s;
-        left_col = MUTED;
+        left_col = asteroid_ui::text_muted();
     }
     let avail_left = (chip_rect.left() - 10.0_f32 - rect.left()).max(20.0_f32);
     let left_g = layout_elided(
         ui,
         &left_text,
-        FontId::proportional(12.5_f32),
+        asteroid_ui::font_regular(12.5),
         left_col,
         avail_left,
     );
     let p = ui.painter();
-    p.galley(
-        pos2(
-            rect.left(),
-            rect.center().y - left_g.size().y * 0.5_f32,
-        ),
-        left_g,
-        left_col,
-    );
+    if !left_text.is_empty() {
+        p.galley(
+            pos2(rect.left(), rect.center().y - left_g.size().y * 0.5),
+            left_g,
+            left_col,
+        );
+    }
 
-    let p = ui.painter();
-    p.rect_filled(
+    let fill = if pressed {
+        asteroid_ui::disc_fill_active()
+    } else {
+        asteroid_ui::disc_fill()
+    };
+    p.rect(
         chip_rect,
-        CornerRadius::same(16),
-        if pressed { CARD_ALT } else { CARD },
-    );
-    p.rect_stroke(
-        chip_rect,
-        CornerRadius::same(16),
-        Stroke::new(1.0_f32, RIM),
-        egui::StrokeKind::Inside,
+        CornerRadius::same((SORT_CHIP_H * 0.5) as u8),
+        fill,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(PILL_BORDER_ALPHA)),
+        StrokeKind::Inside,
     );
     p.galley(
         pos2(
-            chip_rect.center().x - sort_g.size().x * 0.5_f32,
-            chip_rect.center().y - sort_g.size().y * 0.5_f32,
+            chip_rect.center().x - sort_g.size().x * 0.5,
+            chip_rect.center().y - sort_g.size().y * 0.5,
         ),
         sort_g,
-        TEXT,
+        asteroid_ui::WHITE,
     );
     sorted_w
 }
 
-fn notice_banner(ui: &mut egui::Ui, lang: Lang, notice: &Notice) {
+fn notice_banner(ui: &mut Ui, lang: Lang, notice: &Notice) {
     let text = match notice {
         Notice::SpawnError {
             not_found: true, ..
@@ -1185,21 +1189,64 @@ fn notice_banner(ui: &mut egui::Ui, lang: Lang, notice: &Notice) {
             )
             .to_string(),
     };
-    Frame::new()
-        .fill(CORAL.gamma_multiply(0.18_f32))
-        .stroke(Stroke::new(1.0_f32, CORAL.gamma_multiply(0.55_f32)))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(egui::RichText::new(text).size(12.5_f32).color(TEXT)).wrap(),
-            );
-        });
+    let w = ui.available_width();
+    let text_left = 42.0_f32;
+    let g = layout_wrapped(
+        ui,
+        &text,
+        asteroid_ui::font_regular(12.5),
+        asteroid_ui::WHITE,
+        (w - text_left).max(80.0_f32),
+        3,
+    );
+    let h = g.size().y.max(32.0_f32);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let p = ui.painter();
+    let c = pos2(rect.left() + 15.0_f32, rect.center().y);
+    asteroid_ui::paint_circle_disc(p, c, 15.0_f32, asteroid_ui::WHITE, 0.16_f32);
+    asteroid_ui::paint_icon(
+        p,
+        c,
+        13.0_f32,
+        asteroid_ui::Icon::Warning,
+        asteroid_ui::warning(),
+    );
+    p.galley(
+        pos2(rect.left() + text_left, rect.center().y - g.size().y * 0.5),
+        g,
+        asteroid_ui::WHITE,
+    );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EmptyGlyph {
+    Spinner,
+    Warning,
+    Play,
+    Note,
+}
+
+fn empty_state_glyph(
+    scanning: bool,
+    scanned: bool,
+    any_root: bool,
+    filter: Filter,
+    total_items: usize,
+) -> EmptyGlyph {
+    if scanning && total_items == 0 {
+        EmptyGlyph::Spinner
+    } else if !any_root && scanned {
+        EmptyGlyph::Warning
+    } else if filter == Filter::Video {
+        EmptyGlyph::Play
+    } else {
+        EmptyGlyph::Note
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn empty_state(
-    ui: &mut egui::Ui,
+    ui: &mut Ui,
     lang: Lang,
     scanning: bool,
     scanned: bool,
@@ -1207,103 +1254,130 @@ fn empty_state(
     filter: Filter,
     total_items: usize,
 ) {
-    ui.add_space(34.0_f32);
-    ui.vertical_centered(|ui| {
-        let (icon_rect, _) = ui.allocate_exact_size(vec2(58.0_f32, 58.0_f32), egui::Sense::hover());
-        let p = ui.painter();
-        p.circle_filled(icon_rect.center(), 29.0_f32, CARD);
-        p.circle_stroke(icon_rect.center(), 29.0_f32, Stroke::new(1.0_f32, RIM));
-        paint_note(p, icon_rect.center(), MUTED, 1.6_f32);
+    let (title, hint) = if scanning && total_items == 0 {
+        (
+            lang.t("Procurando mídia...", "Scanning media..."),
+            lang.t(
+                "Lendo Music, Movies, Download e outras pastas.",
+                "Reading Music, Movies, Download and other folders.",
+            ),
+        )
+    } else if !any_root && scanned {
+        (
+            lang.t("Armazenamento não encontrado", "Storage not found"),
+            lang.t(
+                "Não encontrei /mnt/sdcard/media/0 nem /sdcard/media/0.",
+                "Could not find /mnt/sdcard/media/0 or /sdcard/media/0.",
+            ),
+        )
+    } else if filter != Filter::All && total_items > 0 {
+        (
+            lang.t("Nada nesta categoria", "Nothing in this category"),
+            lang.t(
+                "Toque em Todos para ver os outros arquivos.",
+                "Tap All to see the other files.",
+            ),
+        )
+    } else {
+        (
+            lang.t("Nenhuma mídia encontrada", "No media found"),
+            lang.t(
+                "Coloque músicas ou vídeos em Music, Movies ou Download.",
+                "Put music or videos in Music, Movies or Download.",
+            ),
+        )
+    };
 
-        ui.add_space(14.0_f32);
-        let (title, hint) = if scanning && total_items == 0 {
-            (
-                lang.t("Procurando mídia...", "Scanning media..."),
-                lang.t(
-                    "Lendo Music, Movies, Download e outras pastas.",
-                    "Reading Music, Movies, Download and other folders.",
-                ),
-            )
-        } else if !any_root && scanned {
-            (
-                lang.t("Armazenamento não encontrado", "Storage not found"),
-                lang.t(
-                    "Não encontrei /mnt/sdcard/media/0 nem /sdcard/media/0.",
-                    "Could not find /mnt/sdcard/media/0 or /sdcard/media/0.",
-                ),
-            )
-        } else if filter != Filter::All && total_items > 0 {
-            (
-                lang.t("Nada nesta categoria", "Nothing in this category"),
-                lang.t(
-                    "Toque em Todos para ver os outros arquivos.",
-                    "Tap All to see the other files.",
-                ),
-            )
-        } else {
-            (
-                lang.t("Nenhuma mídia encontrada", "No media found"),
-                lang.t(
-                    "Coloque músicas ou vídeos em Music, Movies ou Download.",
-                    "Put music or videos in Music, Movies or Download.",
-                ),
-            )
-        };
+    let avail = ui.available_height();
+    let top = ((avail - 176.0_f32) * 0.35_f32).clamp(8.0_f32, 32.0_f32);
+    ui.add_space(top);
+    let scanning_angle = (ui.ctx().input(|i| i.time) as f32 * 3.2_f32) % std::f32::consts::TAU;
+    ui.vertical_centered(|ui| {
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(EMPTY_DISC_SIZE, EMPTY_DISC_SIZE), Sense::hover());
+        {
+            let c = rect.center();
+            let p = ui.painter();
+            asteroid_ui::paint_circle_disc(
+                p,
+                c,
+                EMPTY_DISC_SIZE * 0.5,
+                asteroid_ui::WHITE,
+                0.16_f32,
+            );
+            match empty_state_glyph(scanning, scanned, any_root, filter, total_items) {
+                EmptyGlyph::Spinner => {
+                    paint_refresh(p, c, 16.0_f32, asteroid_ui::WHITE, scanning_angle);
+                }
+                EmptyGlyph::Warning => {
+                    asteroid_ui::paint_icon(
+                        p,
+                        c,
+                        32.0_f32,
+                        asteroid_ui::Icon::Warning,
+                        asteroid_ui::warning(),
+                    );
+                }
+                EmptyGlyph::Play => {
+                    asteroid_ui::paint_icon(
+                        p,
+                        c,
+                        36.0_f32,
+                        asteroid_ui::Icon::Play,
+                        asteroid_ui::WHITE,
+                    );
+                }
+                EmptyGlyph::Note => paint_note(p, c, 36.0_f32, asteroid_ui::WHITE),
+            }
+        }
+        ui.add_space(12.0_f32);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(title)
-                    .size(15.5_f32)
-                    .color(TEXT),
+                    .font(asteroid_ui::font_light(20.0))
+                    .color(asteroid_ui::WHITE),
             )
             .wrap(),
         );
         ui.add_space(4.0_f32);
         ui.add(
-            egui::Label::new(egui::RichText::new(hint).size(12.5_f32).color(MUTED)).wrap(),
+            egui::Label::new(
+                egui::RichText::new(hint)
+                    .font(asteroid_ui::font_regular(12.5))
+                    .color(asteroid_ui::text_muted()),
+            )
+            .wrap(),
         );
+        ui.add_space(10.0_f32);
     });
 }
 
-fn media_row(ui: &mut egui::Ui, lang: Lang, item: &MediaItem) -> bool {
+fn media_row(ui: &mut Ui, lang: Lang, item: &MediaItem) -> bool {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
     let pressed = resp.is_pointer_button_down_on();
-    let hovered = resp.hovered();
     let p = ui.painter();
-    p.rect_filled(
-        rect,
-        CornerRadius::same(16),
-        if pressed { CARD_ALT } else { CARD },
+    if pressed {
+        p.rect_filled(rect, CornerRadius::ZERO, asteroid_ui::disc_fill_active());
+    }
+    let line = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - 1.0_f32),
+        pos2(rect.right(), rect.bottom()),
     );
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(16),
-        Stroke::new(
-            1.0_f32,
-            if hovered && !pressed {
-                RIM
-            } else {
-                RIM.gamma_multiply(0.82_f32)
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
+    asteroid_ui::paint_hairline(p, line, asteroid_ui::hairline());
 
-    let accent = if item.kind == MediaKind::Audio {
-        EMERALD
-    } else {
-        CYAN
-    };
-    let badge_center = pos2(rect.left() + 29.0_f32, rect.center().y);
-    paint_kind_badge(p, badge_center, 38.0_f32, item.kind, accent, pressed);
+    let badge_c = pos2(rect.left() + DISC_SIZE * 0.5, rect.center().y);
+    let disc_alpha = if pressed { 0.28_f32 } else { 0.16_f32 };
+    asteroid_ui::paint_circle_disc(p, badge_c, DISC_SIZE * 0.5, asteroid_ui::WHITE, disc_alpha);
+    paint_kind_glyph(p, badge_c, item.kind, 20.0_f32, asteroid_ui::WHITE);
 
-    let text_left = rect.left() + 56.0_f32;
-    let text_w = (rect.right() - 12.0_f32 - text_left).max(24.0_f32);
+    let text_left = rect.left() + 52.0_f32;
+    let text_w = (rect.right() - 8.0_f32 - text_left).max(24.0_f32);
     let name_g = layout_elided(
         ui,
         &item.name,
-        FontId::proportional(15.5_f32),
-        TEXT,
+        asteroid_ui::font_regular(16.0),
+        asteroid_ui::WHITE,
         text_w,
     );
     let folder_lbl = if item.folder.is_empty() {
@@ -1315,68 +1389,70 @@ fn media_row(ui: &mut egui::Ui, lang: Lang, item: &MediaItem) -> bool {
     let meta_g = layout_elided(
         ui,
         &meta,
-        FontId::proportional(12.5_f32),
-        MUTED,
+        asteroid_ui::font_regular(12.5),
+        asteroid_ui::text_muted(),
         text_w,
     );
     let p = ui.painter();
-    p.galley(pos2(text_left, rect.top() + 10.0_f32), name_g, TEXT);
-    p.galley(pos2(text_left, rect.top() + 33.0_f32), meta_g, MUTED);
+    p.galley(
+        pos2(text_left, rect.top() + 9.0_f32),
+        name_g,
+        asteroid_ui::WHITE,
+    );
+    p.galley(
+        pos2(text_left, rect.top() + 33.0_f32),
+        meta_g,
+        asteroid_ui::text_muted(),
+    );
     resp.clicked()
 }
 
-fn now_playing_bar(ui: &mut egui::Ui, lang: Lang, play: &PlaySnapshot) -> bool {
+fn now_playing_bar(ui: &mut Ui, lang: Lang, play: &PlaySnapshot) -> bool {
     let w = ui.available_width();
-    let h = 64.0_f32;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
+    let h = 56.0_f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let kind = play.kind.unwrap_or(MediaKind::Audio);
-    let accent = if kind == MediaKind::Audio {
-        EMERALD
-    } else {
-        CYAN
-    };
 
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(18), CARD_ALT);
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(18),
-        Stroke::new(1.2_f32, accent.gamma_multiply(0.45_f32)),
-        egui::StrokeKind::Inside,
+    let line = Rect::from_min_max(
+        pos2(rect.left(), rect.top()),
+        pos2(rect.right(), rect.top() + 1.0_f32),
     );
-    let badge_center = pos2(rect.left() + 31.0_f32, rect.center().y);
-    paint_kind_badge(p, badge_center, 40.0_f32, kind, accent, false);
+    asteroid_ui::paint_hairline(p, line, asteroid_ui::hairline());
+    let badge_c = pos2(rect.left() + DISC_SIZE * 0.5, rect.center().y);
+    asteroid_ui::paint_circle_disc(p, badge_c, DISC_SIZE * 0.5, asteroid_ui::WHITE, 0.16_f32);
+    paint_kind_glyph(p, badge_c, kind, 20.0_f32, asteroid_ui::WHITE);
 
-    let btn_w = 82.0_f32;
-    let btn_h = 44.0_f32;
+    let btn_w = 88.0_f32;
+    let btn_h = 40.0_f32;
     let btn_rect = Rect::from_min_size(
-        pos2(
-            rect.right() - 10.0_f32 - btn_w,
-            rect.center().y - btn_h * 0.5_f32,
-        ),
+        pos2(rect.right() - btn_w, rect.center().y - btn_h * 0.5),
         vec2(btn_w, btn_h),
     );
-    let btn_resp = ui.interact(btn_rect, ui.scope_id().with("np-stop"), egui::Sense::click());
+    let btn_resp = ui.interact(btn_rect, ui.scope_id().with("media-stop"), Sense::click());
     let pressed = btn_resp.is_pointer_button_down_on();
+    let fill = if pressed {
+        asteroid_ui::disc_fill_active()
+    } else {
+        asteroid_ui::disc_fill()
+    };
     let p = ui.painter();
-    p.rect_filled(
+    p.rect(
         btn_rect,
-        CornerRadius::same(22),
-        if pressed {
-            CORAL.gamma_multiply(0.8_f32)
-        } else {
-            CORAL
-        },
+        CornerRadius::same((btn_h * 0.5) as u8),
+        fill,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(PILL_BORDER_ALPHA)),
+        StrokeKind::Inside,
     );
     p.text(
         btn_rect.center(),
         Align2::CENTER_CENTER,
         lang.t("Parar", "Stop"),
-        FontId::proportional(15.0_f32),
-        Color32::WHITE,
+        asteroid_ui::font_regular(14.5),
+        asteroid_ui::WHITE,
     );
 
-    let text_left = rect.left() + 62.0_f32;
+    let text_left = rect.left() + 52.0_f32;
     let text_w = (btn_rect.left() - 10.0_f32 - text_left).max(24.0_f32);
     let status = if kind == MediaKind::Audio {
         lang.t("Reproduzindo áudio", "Playing audio")
@@ -1386,21 +1462,108 @@ fn now_playing_bar(ui: &mut egui::Ui, lang: Lang, play: &PlaySnapshot) -> bool {
     let status_g = layout_elided(
         ui,
         status,
-        FontId::proportional(11.5_f32),
-        accent,
+        asteroid_ui::font_regular(11.5),
+        asteroid_ui::text_muted(),
         text_w,
     );
     let name_g = layout_elided(
         ui,
         &play.name,
-        FontId::proportional(14.0_f32),
-        TEXT,
+        asteroid_ui::font_regular(14.5),
+        asteroid_ui::WHITE,
         text_w,
     );
+    let status_h = status_g.size().y;
+    let name_h = name_g.size().y;
+    let block_h = status_h + 2.0_f32 + name_h;
+    let y0 = rect.center().y - block_h * 0.5_f32;
     let p = ui.painter();
-    p.galley(pos2(text_left, rect.top() + 12.0_f32), status_g, accent);
-    p.galley(pos2(text_left, rect.top() + 31.0_f32), name_g, TEXT);
+    p.galley(pos2(text_left, y0), status_g, asteroid_ui::text_muted());
+    p.galley(
+        pos2(text_left, y0 + status_h + 2.0_f32),
+        name_g,
+        asteroid_ui::WHITE,
+    );
     btn_resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_palette_is_the_synced_one() {
+        assert_eq!(PALETA.center, Color32::from_rgb(0x29, 0x75, 0xB5));
+        assert_eq!(PALETA.outer, Color32::from_rgb(0x00, 0x04, 0x19));
+    }
+
+    #[test]
+    fn controls_fit_inside_safe_width() {
+        let row = Rect::from_min_size(
+            pos2(MARGIN_X as f32, 94.0),
+            vec2(412.0 - 2.0 * MARGIN_X as f32, CONTROL_ROW_H),
+        );
+        let (refresh, tabs) = controls_layout(row);
+        assert!(refresh.right() <= row.right() + 0.01);
+        assert!(refresh.left() >= row.right() - REFRESH_SIZE - 0.01);
+        for (i, tab) in tabs.iter().enumerate() {
+            assert!(tab.left() >= row.left() - 0.01);
+            assert!(tab.right() <= refresh.left() - TAB_GAP + 0.01);
+            assert!(tab.width() >= 60.0);
+            if i > 0 {
+                assert!(tab.left() >= tabs[i - 1].right() + TAB_GAP - 0.02);
+            }
+        }
+        assert!(tabs[2].right() <= refresh.left() - TAB_GAP + 0.01);
+    }
+
+    #[test]
+    fn vertical_layout_keeps_rows_and_bottom_safe() {
+        let chrome = asteroid_ui::HEADER_H + 6.0 + CONTROL_ROW_H + 8.0 + META_H + 4.0;
+        let list_h = 502.0 - chrome - MARGIN_BOTTOM as f32;
+        assert!(list_h >= 4.0 * ROW_H - 1.0);
+        let dock_h = 6.0 + 56.0 + MARGIN_BOTTOM as f32;
+        let list_h_dock = 502.0 - dock_h - MARGIN_BOTTOM_DOCK as f32 - chrome;
+        assert!(list_h_dock >= 3.0 * ROW_H - 1.0);
+        assert!(502.0 - MARGIN_BOTTOM as f32 <= 472.0);
+        assert!(MARGIN_BOTTOM >= 30);
+    }
+
+    #[test]
+    fn empty_state_uses_play_glyph_only_for_video_filter() {
+        assert_eq!(
+            empty_state_glyph(false, true, true, Filter::Video, 0),
+            EmptyGlyph::Play
+        );
+        assert_eq!(
+            empty_state_glyph(false, true, true, Filter::Video, 3),
+            EmptyGlyph::Play
+        );
+        assert_eq!(
+            empty_state_glyph(false, true, true, Filter::All, 0),
+            EmptyGlyph::Note
+        );
+        assert_eq!(
+            empty_state_glyph(false, true, true, Filter::Audio, 0),
+            EmptyGlyph::Note
+        );
+        assert_eq!(
+            empty_state_glyph(true, false, true, Filter::Video, 0),
+            EmptyGlyph::Spinner
+        );
+        assert_eq!(
+            empty_state_glyph(false, true, false, Filter::Video, 0),
+            EmptyGlyph::Warning
+        );
+    }
+
+    #[test]
+    fn clearing_notice_removes_error() {
+        let play = Arc::new(Mutex::new(PlayState::default()));
+        play.lock().unwrap().notice = Some(Notice::MpvExit(Some(1)));
+        clear_notice(&play);
+        assert!(play.lock().unwrap().notice.is_none());
+    }
 }
 
 // ---------------------------------------------------------------------------

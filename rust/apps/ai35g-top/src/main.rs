@@ -17,26 +17,18 @@ use std::time::{Duration, Instant};
 use eframe::egui::scroll_area::ScrollSource;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Painter, Pos2, Rect,
-    Sense, Stroke, Vec2, pos2, vec2,
+    RichText, Sense, Stroke, Vec2, pos2, vec2,
 };
 
+mod asteroid_ui;
 mod topmost;
 
 // ---------------------------------------------------------------------------
-// Palette (AMOLED black + indigo/cyan accents, shared with Muse Watch)
+// Visual tokens (AsteroidOS nativo via modulo compartilhado asteroid_ui)
 // ---------------------------------------------------------------------------
-const BG: Color32 = Color32::from_rgb(0x06, 0x08, 0x0F);
-const NAV_BG: Color32 = Color32::from_rgb(0x0A, 0x0E, 0x17);
-const CARD: Color32 = Color32::from_rgb(0x10, 0x15, 0x22);
-const CARD_ALT: Color32 = Color32::from_rgb(0x16, 0x1E, 0x30);
-const RIM: Color32 = Color32::from_rgb(0x26, 0x32, 0x4A);
-const TEXT: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
-const MUTED: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB8);
-const INDIGO: Color32 = Color32::from_rgb(0x63, 0x66, 0xF1);
-const CYAN: Color32 = Color32::from_rgb(0x38, 0xBD, 0xF8);
-const EMERALD: Color32 = Color32::from_rgb(0x10, 0xB9, 0x81);
-const AMBER: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
-const CORAL: Color32 = Color32::from_rgb(0xF4, 0x3F, 0x5E);
+// Cores semanticas usadas apenas em pontos/icones/textos discretos e barras finas.
+const TONE_OK: Color32 = Color32::from_rgb(0xBF, 0xE8, 0x8A);
+const TONE_ERR: Color32 = Color32::from_rgb(0xFF, 0x9A, 0x8F);
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -49,12 +41,15 @@ const FEEDBACK_TTL: Duration = Duration::from_secs(6);
 const GRACEFUL_WAIT: Duration = Duration::from_millis(2000);
 const PENDING_GRACEFUL_TTL: Duration = Duration::from_millis(2600);
 
-// Window is 412x502. Bottom nav panel: 5 + 46 + 18 = 69 px. Central panel is
-// 433 px tall; inner margins 18 top + 6 bottom leave 409 px of usable height.
-const SAFE_LEFT: i8 = 24;
-const SAFE_RIGHT: i8 = 24;
-const SAFE_TOP: i8 = 18;
-const SAFE_BOTTOM: i8 = 6;
+// Window is 412x502. Safe areas: lateral margins >= 24 px (22 px edge
+// gesture), top >= 14 px (handled by PageHeader); nothing textual or
+// interactive may end at y >= 476 (compositor Recents handle covers the
+// central bottom strip x 66..346, y 476..502). Nav content ends at y <= 472.
+const MARGIN_X: i8 = 24;
+const NAV_TOP_MARGIN: i8 = 5;
+const NAV_BOTTOM_MARGIN: i8 = 30;
+const NAV_ITEM_H: f32 = 54.0;
+const ROW_H: f32 = 54.0;
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
@@ -211,10 +206,10 @@ enum FeedbackKind {
 impl FeedbackKind {
     fn color(self) -> Color32 {
         match self {
-            FeedbackKind::Info => CYAN,
-            FeedbackKind::Ok => EMERALD,
-            FeedbackKind::Warn => AMBER,
-            FeedbackKind::Err => CORAL,
+            FeedbackKind::Info => asteroid_ui::WHITE,
+            FeedbackKind::Ok => TONE_OK,
+            FeedbackKind::Warn => asteroid_ui::warning(),
+            FeedbackKind::Err => TONE_ERR,
         }
     }
 }
@@ -1103,20 +1098,42 @@ fn pct_u64(used: u64, total: u64) -> f64 {
 
 fn cpu_color(pct: f32) -> Color32 {
     if pct >= 85.0 {
-        CORAL
+        TONE_ERR
     } else if pct >= 60.0 {
-        AMBER
+        asteroid_ui::warning()
     } else {
-        CYAN
+        asteroid_ui::WHITE
+    }
+}
+
+fn ram_color(pct: f64) -> Color32 {
+    if pct >= 85.0 {
+        TONE_ERR
+    } else if pct >= 70.0 {
+        asteroid_ui::warning()
+    } else {
+        asteroid_ui::WHITE
     }
 }
 
 fn temp_color(temp: Option<f32>) -> Color32 {
     match temp {
-        Some(t) if t >= 70.0 => CORAL,
-        Some(t) if t >= 55.0 => AMBER,
-        Some(_) => TEXT,
-        None => MUTED,
+        Some(t) if t >= 70.0 => TONE_ERR,
+        Some(t) if t >= 55.0 => asteroid_ui::warning(),
+        Some(_) => asteroid_ui::WHITE,
+        None => asteroid_ui::text_muted(),
+    }
+}
+
+fn battery_tone(b: &BatteryInfo) -> Color32 {
+    if b.charging {
+        TONE_OK
+    } else if b.capacity <= 15 {
+        TONE_ERR
+    } else if b.capacity <= 30 {
+        asteroid_ui::warning()
+    } else {
+        asteroid_ui::WHITE
     }
 }
 
@@ -1139,13 +1156,13 @@ fn state_label(lang: Lang, state: char) -> &'static str {
 
 fn state_color(state: char) -> Color32 {
     match state {
-        'R' => EMERALD,
-        'S' => CYAN,
-        'D' => AMBER,
-        'T' | 't' => INDIGO,
-        'Z' => CORAL,
-        'I' => MUTED,
-        _ => MUTED,
+        'R' => TONE_OK,
+        'S' => asteroid_ui::WHITE,
+        'D' => asteroid_ui::warning(),
+        'T' | 't' => asteroid_ui::text_muted(),
+        'Z' => TONE_ERR,
+        'I' => asteroid_ui::text_faint(),
+        _ => asteroid_ui::text_muted(),
     }
 }
 
@@ -1261,46 +1278,16 @@ struct TopApp {
 
 impl TopApp {
     fn new(cc: &eframe::CreationContext<'_>, lang: Lang) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG;
-        visuals.window_fill = BG;
-        visuals.widgets.noninteractive.bg_fill = CARD;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, RIM);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x2E, 0x3B, 0x54);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x3D, 0x4F, 0x6F);
-        visuals.widgets.active.bg_fill = INDIGO;
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        cc.egui_ctx.set_visuals(visuals);
-        cc.egui_ctx.options_mut(|opts| {
-            opts.input_options.max_click_dist = 24.0_f32;
-        });
+        asteroid_ui::setup(&cc.egui_ctx);
         cc.egui_ctx.all_styles_mut(|style| {
-            // Solid, thin, always-visible scrollbar (touchscreens have no hover).
+            // Thin, solid, always-visible scrollbar (touchscreens have no hover).
             let mut scroll = egui::style::ScrollStyle::solid();
-            scroll.bar_width = 4.0;
+            scroll.bar_width = 3.0;
             scroll.handle_min_length = 20.0;
             scroll.bar_inner_margin = 2.0;
             scroll.bar_outer_margin = 0.0;
             style.spacing.scroll = scroll;
         });
-
-        // Prefer Noto Sans (crisp stems + full PT-BR accents) on top of egui
-        // 0.38's skrifa renderer, same as Muse Watch.
-        if let Ok(bytes) = fs::read("/usr/share/fonts/NotoSans-Regular.ttf")
-            .or_else(|_| fs::read("/usr/share/fonts/OpenSans-Regular.ttf"))
-        {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "watch_sans".to_owned(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "watch_sans".to_owned());
-            cc.egui_ctx.set_fonts(fonts);
-        }
 
         let shared = Arc::new(Shared::new());
         spawn_poller(cc.egui_ctx.clone(), shared.clone());
@@ -1319,7 +1306,7 @@ impl TopApp {
 
 impl eframe::App for TopApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        asteroid_ui::clear_color(asteroid_ui::TOP)
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1334,6 +1321,7 @@ impl eframe::App for TopApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        asteroid_ui::paint_background(ui.ctx(), asteroid_ui::TOP);
         self.draw(ui);
     }
 }
@@ -1349,23 +1337,13 @@ impl TopApp {
             let tab = &mut self.tab;
             egui::Panel::bottom("ai35g-top-nav")
                 .show_separator_line(false)
-                .frame(
-                    Frame::new()
-                        .fill(NAV_BG)
-                        .inner_margin(Margin {
-                            left: SAFE_LEFT,
-                            right: SAFE_RIGHT,
-                            top: 5,
-                            bottom: 18,
-                        }),
-                )
+                .frame(Frame::new().inner_margin(Margin {
+                    left: MARGIN_X,
+                    right: MARGIN_X,
+                    top: NAV_TOP_MARGIN,
+                    bottom: NAV_BOTTOM_MARGIN,
+                }))
                 .show(ui, |ui| {
-                    let top_y = ui.max_rect().top() - 5.0_f32;
-                    ui.painter().hline(
-                        egui::Rangef::new(0.0, 412.0),
-                        top_y,
-                        Stroke::new(1.0_f32, RIM.gamma_multiply(0.7_f32)),
-                    );
                     if draw_nav_bar(ui, tab, lang) {
                         tab_clicked = true;
                     }
@@ -1377,11 +1355,11 @@ impl TopApp {
         }
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin {
-                left: SAFE_LEFT,
-                right: SAFE_RIGHT,
-                top: SAFE_TOP,
-                bottom: SAFE_BOTTOM,
+            .frame(Frame::new().inner_margin(Margin {
+                left: MARGIN_X,
+                right: MARGIN_X,
+                top: 0,
+                bottom: 0,
             }))
             .show(ui, |ui| {
                 self.show_central(ui, &snap, feedback.as_ref());
@@ -1390,25 +1368,9 @@ impl TopApp {
 
     fn show_central(&mut self, ui: &mut egui::Ui, snap: &Snapshot, feedback: Option<&Feedback>) {
         let lang = self.lang;
-        // Explicit add_space() calls govern vertical rhythm; no implicit gaps.
         ui.spacing_mut().item_spacing.y = 0.0;
-        // Title row: app title on the left, battery pill on the right.
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 26.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(
-                    RichText::new(lang.t("Gerenciador de tarefas", "Monitor"))
-                        .size(17.0)
-                        .color(TEXT)
-                        .strong(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    battery_pill(ui, snap.battery.as_ref());
-                });
-            },
-        );
-        ui.add_space(5.0);
+        let title = lang.t("Gerenciador de tarefas", "Monitor");
+        let _header = asteroid_ui::paint_header(ui, title);
 
         if self.selected.is_some() {
             self.show_detail(ui, snap, feedback);
@@ -1425,35 +1387,44 @@ impl TopApp {
         if metrics_strip(ui, snap, self.sort, lang) {
             self.sort = self.sort.next();
         }
-        ui.add_space(5.0);
+        ui.add_space(6.0);
 
         let list_h = ui.available_height();
-        let selected_pid = self.selected.as_ref().map(|s| s.pid);
         let rows = sort_processes(&snap.processes, self.sort);
         let mut clicked: Option<i32> = None;
 
         if rows.is_empty() {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), list_h), Sense::hover());
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), list_h), Sense::hover());
             let msg = if snap.ready {
                 lang.t("Nenhum processo encontrado", "No processes found")
             } else {
                 lang.t("Carregando...", "Loading...")
             };
-            ui.painter()
-                .text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(13.0), MUTED);
+            let p = ui.painter();
+            let disc = pos2(rect.center().x, rect.center().y - 22.0);
+            asteroid_ui::paint_circle_disc(p, disc, 24.0, asteroid_ui::WHITE, 0.16);
+            paint_nav_icon(p, Tab::Processes, disc, asteroid_ui::WHITE);
+            p.text(
+                pos2(rect.center().x, rect.center().y + 28.0),
+                Align2::CENTER_CENTER,
+                msg,
+                asteroid_ui::font_regular(14.0),
+                asteroid_ui::text_muted(),
+            );
             return;
         }
 
-        ui.spacing_mut().item_spacing.y = 1.5;
+        ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
             .id_salt("proc-scroll")
             .max_height(list_h)
             .auto_shrink([false, false])
             .scroll_source(ScrollSource::ALL)
-            .show_rows(ui, 32.0, rows.len(), |ui, range| {
+            .show_rows(ui, ROW_H, rows.len(), |ui, range| {
                 for i in range {
                     let p = rows[i];
-                    if process_row(ui, p, selected_pid == Some(p.pid), lang) {
+                    if process_row(ui, p, lang) {
                         clicked = Some(p.pid);
                     }
                 }
@@ -1503,30 +1474,38 @@ impl TopApp {
         let mut end_clicked = false;
         let mut force_clicked = false;
 
-        // Top row: back button + process name.
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.horizontal(|ui| {
-                back_clicked = back_button(ui, 84.0, 36.0, lang);
-                ui.add_space(8.0);
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-                let nf = FontId::proportional(16.0);
-                let name = elide_to_width(ui, &p.name, nf.clone(), rect.width());
-                let col = if p.is_self { CYAN } else { TEXT };
-                ui.painter()
-                    .text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, name, nf, col);
-            });
-        });
-        ui.add_space(8.0);
+        // Row: circular back button + selected process name + compact battery.
+        let nav_h = 44.0;
+        let (nav_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), nav_h), Sense::hover());
+        let back_rect = Rect::from_min_size(nav_rect.min, vec2(44.0, 44.0));
+        if asteroid_ui::circle_button(ui, back_rect, asteroid_ui::Icon::Back, false).clicked() {
+            back_clicked = true;
+        }
+        let name_font = asteroid_ui::font_bold(17.0);
+        let batt_w = 62.0_f32;
+        let name_left = nav_rect.left() + 52.0;
+        let name_max = (nav_rect.right() - batt_w - 8.0 - name_left).max(40.0);
+        let name = elide_to_width(ui, &p.name, name_font.clone(), name_max);
+        {
+            let pnt = ui.painter();
+            pnt.text(
+                pos2(name_left, nav_rect.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                name_font,
+                asteroid_ui::WHITE,
+            );
+            battery_inline(pnt, snap.battery.as_ref(), pos2(nav_rect.right(), nav_rect.center().y));
+        }
+        ui.add_space(2.0);
 
-        // Info grid: PID / PPID / user, state / memory / CPU.
+        // Flat info grid: 2 columns x 3 rows, hairline separators, no card.
         let state_val = if alive {
             format!("{} ({})", state_label(lang, p.state), p.state)
         } else {
             lang.t("Encerrado", "Exited").to_string()
         };
-        let state_col = if alive { state_color(p.state) } else { MUTED };
+        let state_col = if alive { state_color(p.state) } else { asteroid_ui::text_muted() };
         let rss_val = fmt_mem_detail(lang, p.rss_kb);
         let cpu_val = if alive {
             format!("{}%", dec_str(lang, p.cpu_pct as f64, 1))
@@ -1540,69 +1519,100 @@ impl TopApp {
         };
         let pid_s = p.pid.to_string();
         let ppid_s = p.ppid.to_string();
-        let gap = 8.0_f32;
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let cw = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
-            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-            ui.horizontal(|ui| {
-                info_cell(ui, cw, 32.0, "PID", &pid_s, TEXT, lang);
-                info_cell(ui, cw, 32.0, "PPID", &ppid_s, TEXT, lang);
-                info_cell(ui, cw, 32.0, lang.t("USUÁRIO", "USER"), &user_val, TEXT, lang);
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                info_cell(ui, cw, 32.0, lang.t("ESTADO", "STATE"), &state_val, state_col, lang);
-                info_cell(ui, cw, 32.0, lang.t("MEMÓRIA", "MEMORY"), &rss_val, TEXT, lang);
-                info_cell(ui, cw, 32.0, "CPU", &cpu_val, if alive { cpu_color(p.cpu_pct) } else { MUTED }, lang);
-            });
-        });
-        ui.add_space(8.0);
+        let cpu_col = if alive { cpu_color(p.cpu_pct) } else { asteroid_ui::text_muted() };
+        let cells: [(&str, String, Color32); 6] = [
+            ("PID", pid_s, asteroid_ui::WHITE),
+            ("PPID", ppid_s, asteroid_ui::WHITE),
+            (lang.t("USUÁRIO", "USER"), user_val, asteroid_ui::WHITE),
+            (lang.t("ESTADO", "STATE"), state_val, state_col),
+            (lang.t("MEMÓRIA", "MEMORY"), rss_val, asteroid_ui::WHITE),
+            ("CPU", cpu_val, cpu_col),
+        ];
+        let gap = 12.0_f32;
+        let cell_w = ((ui.available_width() - gap) / 2.0).floor();
+        let row_h = 32.0_f32;
+        let grid_h = row_h * 3.0;
+        let (grid_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), grid_h), Sense::hover());
+        let label_font = asteroid_ui::font_bold(9.0);
+        let value_font = asteroid_ui::font_bold(13.0);
+        let mut drawn_vals: Vec<String> = Vec::with_capacity(6);
+        for (_, value, _) in &cells {
+            drawn_vals.push(elide_to_width(ui, value, value_font.clone(), cell_w));
+        }
+        {
+            let pnt = ui.painter();
+            for (i, (label, _, col)) in cells.iter().enumerate() {
+                let c = i % 2;
+                let r = i / 2;
+                let cell = Rect::from_min_size(
+                    pos2(grid_rect.left() + c as f32 * (cell_w + gap), grid_rect.top() + r as f32 * row_h),
+                    vec2(cell_w, row_h),
+                );
+                pnt.text(
+                    pos2(cell.left(), cell.top() + 1.5),
+                    Align2::LEFT_TOP,
+                    *label,
+                    label_font.clone(),
+                    asteroid_ui::text_muted(),
+                );
+                pnt.text(
+                    pos2(cell.left(), cell.bottom() - 3.0),
+                    Align2::LEFT_BOTTOM,
+                    &drawn_vals[i],
+                    value_font.clone(),
+                    *col,
+                );
+            }
+            let stroke = Stroke::new(1.0, asteroid_ui::hairline());
+            for r in 1..3 {
+                let y = grid_rect.top() + r as f32 * row_h;
+                pnt.line_segment([pos2(grid_rect.left(), y), pos2(grid_rect.right(), y)], stroke);
+            }
+            let vx = grid_rect.left() + cell_w + gap * 0.5;
+            pnt.line_segment(
+                [pos2(vx, grid_rect.top() + 4.0), pos2(vx, grid_rect.bottom() - 4.0)],
+                stroke,
+            );
+        }
+        ui.add_space(4.0);
 
-        // Command card takes the remaining height so buttons stay anchored.
-        let feedback_h = 36.0_f32;
-        let buttons_h = 52.0_f32;
-        let bottom_h = feedback_h + 8.0 + buttons_h;
-        let cmd_h = (ui.available_height() - 9.0 - bottom_h).max(64.0);
+        // Command block + feedback + actions share the remaining height.
+        let cmd_h = (ui.available_height() - 110.0).max(60.0);
         let cmd_text = if p.cmdline.is_empty() {
             format!("[{}]", p.name)
         } else {
             p.cmdline.clone()
         };
-        Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, RIM))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(10))
+        let (cmd_label_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+        ui.painter().text(
+            pos2(cmd_label_rect.left(), cmd_label_rect.center().y),
+            Align2::LEFT_CENTER,
+            lang.t("COMANDO", "COMMAND"),
+            label_font.clone(),
+            asteroid_ui::text_muted(),
+        );
+        ui.add_space(2.0);
+        let text_h = (cmd_h - 14.0).max(20.0);
+        egui::ScrollArea::vertical()
+            .id_salt("cmd-scroll")
+            .max_height(text_h)
+            .auto_shrink([false, false])
+            .scroll_source(ScrollSource::ALL)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.set_min_height((cmd_h - 20.0).max(40.0));
-                ui.label(
-                    RichText::new(lang.t("COMANDO", "COMMAND"))
-                        .size(9.2)
-                        .color(MUTED),
+                let wrap_w = (ui.available_width() - 8.0).max(40.0);
+                let mut job = egui::text::LayoutJob::simple(
+                    cmd_text.clone(),
+                    asteroid_ui::font_regular(12.0),
+                    asteroid_ui::WHITE,
+                    wrap_w,
                 );
-                ui.add_space(3.0);
-                let text_h = (cmd_h - 46.0).max(20.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("cmd-scroll")
-                    .max_height(text_h)
-                    .auto_shrink([false, false])
-                    .scroll_source(ScrollSource::ALL)
-                    .show(ui, |ui| {
-                        let mut job = egui::text::LayoutJob::simple(
-                            cmd_text.clone(),
-                            FontId::proportional(11.5),
-                            TEXT,
-                            (ui.available_width() - 8.0).max(40.0),
-                        );
-                        job.wrap.break_anywhere = true;
-                        ui.add(egui::Label::new(job));
-                    });
+                job.wrap.break_anywhere = true;
+                ui.add(egui::Label::new(job));
             });
-        ui.add_space(8.0);
+        ui.add_space(4.0);
 
-        // Feedback / guard message line (fixed height, no layout jump).
+        // Feedback / guard line (fixed height, no layout jump).
         let fresh = feedback.filter(|f| f.pid == p.pid && f.created.elapsed() < FEEDBACK_TTL);
         let msg: Option<(String, Color32)> = if let Some(f) = fresh {
             Some((f.text.clone(), f.kind.color()))
@@ -1614,7 +1624,7 @@ impl TopApp {
                 ),
                 BlockReason::SelfApp => lang.t("Este é o próprio aplicativo.", "This is the app itself."),
             };
-            Some((text.to_string(), AMBER))
+            Some((text.to_string(), asteroid_ui::warning()))
         } else if !alive {
             Some((
                 lang.t(
@@ -1622,46 +1632,77 @@ impl TopApp {
                     "This process is no longer running.",
                 )
                 .to_string(),
-                MUTED,
+                asteroid_ui::text_muted(),
             ))
         } else {
             None
         };
-        let (frect, _) = ui.allocate_exact_size(vec2(ui.available_width(), feedback_h), Sense::hover());
+        let (frect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         if let Some((text, color)) = msg {
-            paint_message_pill(ui, frect, &text, color);
+            paint_status_pill(ui, frect, &text, color);
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
 
-        // Action buttons.
-        let btn_w = ((ui.available_width() - 10.0) / 2.0).floor();
+        // Action buttons: two translucent white pills with white outline.
+        let btn_gap = 10.0_f32;
+        let btn_w = ((ui.available_width() - btn_gap) / 2.0).floor();
         ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = btn_gap;
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
-                if action_button(
-                    ui,
-                    btn_w,
-                    buttons_h,
-                    lang.t("Encerrar", "End"),
-                    "SIGTERM",
-                    false,
-                    can_act && !pending,
-                ) {
-                    end_clicked = true;
-                }
-                if action_button(
-                    ui,
-                    btn_w,
-                    buttons_h,
-                    lang.t("Forçar", "Force"),
-                    "SIGKILL",
-                    true,
-                    can_act,
-                ) {
-                    force_clicked = true;
-                }
+                ui.allocate_ui_with_layout(
+                    vec2(btn_w, asteroid_ui::PRIMARY_ACTION_H),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        ui.set_width(btn_w);
+                        if asteroid_ui::primary_action_button(
+                            ui,
+                            lang.t("Encerrar", "End"),
+                            can_act && !pending,
+                        )
+                        .clicked()
+                        {
+                            end_clicked = true;
+                        }
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    vec2(btn_w, asteroid_ui::PRIMARY_ACTION_H),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        ui.set_width(btn_w);
+                        if asteroid_ui::primary_action_button(ui, lang.t("Forçar", "Force"), can_act)
+                            .clicked()
+                        {
+                            force_clicked = true;
+                        }
+                    },
+                );
             });
         });
+        ui.add_space(2.0);
+        let (sub_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+        {
+            let pnt = ui.painter();
+            let sub_font = asteroid_ui::font_regular(9.0);
+            pnt.text(
+                pos2(sub_rect.left() + btn_w * 0.5, sub_rect.center().y),
+                Align2::CENTER_CENTER,
+                "SIGTERM",
+                sub_font.clone(),
+                asteroid_ui::text_muted(),
+            );
+            pnt.text(
+                pos2(
+                    sub_rect.left() + btn_w + btn_gap + btn_w * 0.5,
+                    sub_rect.center().y,
+                ),
+                Align2::CENTER_CENTER,
+                "SIGKILL",
+                sub_font,
+                asteroid_ui::text_muted(),
+            );
+        }
 
         if back_clicked {
             self.selected = None;
@@ -1691,174 +1732,156 @@ impl TopApp {
             .auto_shrink([false, false])
             .scroll_source(ScrollSource::ALL)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_width(ui.available_width());
 
-                // CPU card: overall + per-core bars.
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("CPU").size(13.0).color(TEXT).strong());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{:.0}%", snap.cpu_pct))
-                                    .size(16.0)
-                                    .color(cpu_color(snap.cpu_pct))
-                                    .strong(),
-                            );
-                            let core_txt = match lang {
-                                Lang::Pt => format!("{} núcleos", snap.ncpu),
-                                Lang::En => format!("{} cores", snap.ncpu),
-                            };
-                            ui.label(RichText::new(core_txt).size(10.0).color(MUTED));
-                        });
-                    });
-                    ui.add_space(4.0);
-                    if snap.cores.is_empty() {
-                        core_row(ui, "CPU", snap.cpu_pct);
-                    } else {
-                        for (i, &pct) in snap.cores.iter().enumerate() {
-                            core_row(ui, &format!("CPU {i}"), pct);
-                        }
+                // CPU: flat section with overall percentage and per-core bars.
+                section_label(ui, "CPU");
+                let (hdr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                {
+                    let pnt = ui.painter();
+                    pnt.text(
+                        pos2(hdr.left(), hdr.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("{:.0}%", snap.cpu_pct),
+                        asteroid_ui::font_bold(22.0),
+                        cpu_color(snap.cpu_pct),
+                    );
+                    let core_txt = match lang {
+                        Lang::Pt => format!("{} núcleos", snap.ncpu),
+                        Lang::En => format!("{} cores", snap.ncpu),
+                    };
+                    pnt.text(
+                        pos2(hdr.right(), hdr.center().y),
+                        Align2::RIGHT_CENTER,
+                        core_txt,
+                        asteroid_ui::font_regular(11.5),
+                        asteroid_ui::text_muted(),
+                    );
+                }
+                if snap.cores.is_empty() {
+                    core_row(ui, "CPU", snap.cpu_pct);
+                } else {
+                    for (i, &pct) in snap.cores.iter().enumerate() {
+                        core_row(ui, &format!("CPU {i}"), pct);
                     }
-                });
-                ui.add_space(7.0);
+                }
+                ui.add_space(6.0);
+                hairline_row(ui);
+                ui.add_space(5.0);
 
-                // Memory card: RAM, swap, ZRAM.
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(lang.t("Memória", "Memory")).size(13.0).color(TEXT).strong());
-                    ui.add_space(5.0);
-
-                    let ram_pct = pct_u64(snap.mem_used_kb, snap.mem_total_kb);
-                    let ram_val = format!(
+                // Memory: RAM, Swap, ZRAM.
+                section_label(ui, &lang.t("Memória", "Memory").to_uppercase());
+                let ram_pct = pct_u64(snap.mem_used_kb, snap.mem_total_kb);
+                let ram_val = format!(
+                    "{} / {} · {:.0}%",
+                    fmt_mem(lang, snap.mem_used_kb),
+                    fmt_mem(lang, snap.mem_total_kb),
+                    ram_pct
+                );
+                metric_row(ui, "RAM", &ram_val, ram_pct, ram_color(ram_pct));
+                ui.add_space(5.0);
+                let swap_pct = pct_u64(snap.swap_used_kb, snap.swap_total_kb);
+                let swap_val = if snap.swap_total_kb > 0 {
+                    format!(
                         "{} / {} · {:.0}%",
-                        fmt_mem(lang, snap.mem_used_kb),
-                        fmt_mem(lang, snap.mem_total_kb),
-                        ram_pct
-                    );
-                    let ram_col = if ram_pct >= 85.0 {
-                        CORAL
-                    } else if ram_pct >= 70.0 {
-                        AMBER
-                    } else {
-                        INDIGO
-                    };
-                    metric_row(ui, "RAM", &ram_val, ram_pct, ram_col);
+                        fmt_mem(lang, snap.swap_used_kb),
+                        fmt_mem(lang, snap.swap_total_kb),
+                        swap_pct
+                    )
+                } else {
+                    lang.t("sem swap", "no swap").to_string()
+                };
+                let swap_col = if snap.swap_total_kb > 0 {
+                    ram_color(swap_pct)
+                } else {
+                    asteroid_ui::text_faint()
+                };
+                metric_row(ui, "Swap", &swap_val, swap_pct, swap_col);
+                if let Some(z) = &snap.zram {
                     ui.add_space(5.0);
-
-                    let swap_pct = pct_u64(snap.swap_used_kb, snap.swap_total_kb);
-                    let swap_val = if snap.swap_total_kb > 0 {
-                        format!(
-                            "{} / {} · {:.0}%",
-                            fmt_mem(lang, snap.swap_used_kb),
-                            fmt_mem(lang, snap.swap_total_kb),
-                            swap_pct
-                        )
-                    } else {
-                        lang.t("sem swap", "no swap").to_string()
-                    };
-                    metric_row(ui, "Swap", &swap_val, swap_pct, AMBER);
-                    if let Some(z) = &snap.zram {
-                        ui.add_space(5.0);
-                        let zp = pct_u64(z.used_kb, z.total_kb);
-                        let zval = format!(
-                            "{} / {} · {:.0}%",
-                            fmt_mem(lang, z.used_kb),
-                            fmt_mem(lang, z.total_kb),
-                            zp
-                        );
-                        metric_row(ui, "ZRAM", &zval, zp, EMERALD);
-                        if z.orig_kb > 0 && z.compr_kb > 0 {
-                            ui.add_space(2.0);
-                            let ratio = z.orig_kb as f64 / z.compr_kb.max(1) as f64;
-                            let line = match lang {
-                                Lang::Pt => format!(
-                                    "{} comprimidos em {} ({})",
-                                    fmt_mem(lang, z.orig_kb),
-                                    fmt_mem(lang, z.compr_kb),
-                                    format!("{}x", dec_str(lang, ratio, 1))
-                                ),
-                                Lang::En => format!(
-                                    "{} compressed to {} ({})",
-                                    fmt_mem(lang, z.orig_kb),
-                                    fmt_mem(lang, z.compr_kb),
-                                    format!("{}x", dec_str(lang, ratio, 1))
-                                ),
-                            };
-                            ui.add(
-                                egui::Label::new(RichText::new(line).size(10.0).color(MUTED)).wrap(),
-                            );
-                        }
-                    }
-                });
-                ui.add_space(7.0);
-
-                // Battery / temperature / load average / uptime card.
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let gap = 8.0_f32;
-                    let cw = ((ui.available_width() - gap) / 2.0).floor();
-                    ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-
-                    let (batt_val, batt_col) = match &snap.battery {
-                        Some(b) => {
-                            let col = if b.charging {
-                                EMERALD
-                            } else if b.capacity <= 15 {
-                                CORAL
-                            } else if b.capacity <= 30 {
-                                AMBER
-                            } else {
-                                TEXT
-                            };
-                            (
-                                format!("{}% · {}", b.capacity, battery_state_label(b.state, lang)),
-                                col,
-                            )
-                        }
-                        None => ("—".to_string(), MUTED),
-                    };
-                    let temp_val = match snap.temp_c {
-                        Some(t) => format!("{}°C", dec_str(lang, t as f64, 1)),
-                        None => "—".to_string(),
-                    };
-                    let load_val = format!(
-                        "{:.2} · {:.2} · {:.2}",
-                        snap.load[0], snap.load[1], snap.load[2]
+                    let zp = pct_u64(z.used_kb, z.total_kb);
+                    let zval = format!(
+                        "{} / {} · {:.0}%",
+                        fmt_mem(lang, z.used_kb),
+                        fmt_mem(lang, z.total_kb),
+                        zp
                     );
-                    let up_val = if snap.uptime_secs > 0 {
-                        fmt_uptime_long(snap.uptime_secs)
+                    let zcol = if zp >= 85.0 {
+                        TONE_ERR
+                    } else if zp >= 70.0 {
+                        asteroid_ui::warning()
                     } else {
-                        "—".to_string()
+                        TONE_OK
                     };
+                    metric_row(ui, "ZRAM", &zval, zp, zcol);
+                    if z.orig_kb > 0 && z.compr_kb > 0 {
+                        let ratio = z.orig_kb as f64 / z.compr_kb.max(1) as f64;
+                        let line = match lang {
+                            Lang::Pt => format!(
+                                "{} comprimidos em {} ({})",
+                                fmt_mem(lang, z.orig_kb),
+                                fmt_mem(lang, z.compr_kb),
+                                format!("{}x", dec_str(lang, ratio, 1))
+                            ),
+                            Lang::En => format!(
+                                "{} compressed to {} ({})",
+                                fmt_mem(lang, z.orig_kb),
+                                fmt_mem(lang, z.compr_kb),
+                                format!("{}x", dec_str(lang, ratio, 1))
+                            ),
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(line)
+                                    .size(11.0)
+                                    .color(asteroid_ui::text_muted()),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+                ui.add_space(5.0);
+                hairline_row(ui);
+                ui.add_space(5.0);
 
-                    ui.horizontal(|ui| {
-                        info_cell(ui, cw, 32.0, lang.t("BATERIA", "BATTERY"), &batt_val, batt_col, lang);
-                        info_cell(
-                            ui,
-                            cw,
-                            32.0,
-                            lang.t("TEMPERATURA", "TEMPERATURE"),
-                            &temp_val,
-                            temp_color(snap.temp_c),
-                            lang,
-                        );
-                    });
-                    ui.add_space(3.0);
-                    ui.horizontal(|ui| {
-                        info_cell(
-                            ui,
-                            cw,
-                            32.0,
-                            lang.t("CARGA (1/5/15 min)", "LOAD (1/5/15 min)"),
-                            &load_val,
-                            TEXT,
-                            lang,
-                        );
-                        info_cell(ui, cw, 32.0, lang.t("ATIVO HÁ", "UPTIME"), &up_val, TEXT, lang);
-                    });
-                });
-                ui.add_space(3.0);
+                // Battery / temperature / load average / uptime.
+                section_label(ui, &lang.t("BATERIA E SISTEMA", "BATTERY & SYSTEM"));
+                let (batt_val, batt_col) = match &snap.battery {
+                    Some(b) => (
+                        format!("{}% · {}", b.capacity, battery_state_label(b.state, lang)),
+                        battery_tone(b),
+                    ),
+                    None => ("—".to_string(), asteroid_ui::text_muted()),
+                };
+                let temp_val = match snap.temp_c {
+                    Some(t) => format!("{}°C", dec_str(lang, t as f64, 1)),
+                    None => "—".to_string(),
+                };
+                let load_val = format!(
+                    "{:.2} · {:.2} · {:.2}",
+                    snap.load[0], snap.load[1], snap.load[2]
+                );
+                let up_val = if snap.uptime_secs > 0 {
+                    fmt_uptime_long(snap.uptime_secs)
+                } else {
+                    "—".to_string()
+                };
+                kv_row(ui, &lang.t("BATERIA", "BATTERY"), &batt_val, batt_col);
+                kv_row(
+                    ui,
+                    &lang.t("TEMPERATURA", "TEMPERATURE"),
+                    &temp_val,
+                    temp_color(snap.temp_c),
+                );
+                kv_row(
+                    ui,
+                    &lang.t("CARGA (1/5/15 min)", "LOAD (1/5/15 min)"),
+                    &load_val,
+                    asteroid_ui::WHITE,
+                );
+                kv_row(ui, &lang.t("ATIVO HÁ", "UPTIME"), &up_val, asteroid_ui::WHITE);
+                ui.add_space(8.0);
             });
     }
 }
@@ -1866,19 +1889,27 @@ impl TopApp {
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
-use eframe::egui::RichText;
 
-fn card_frame() -> Frame {
-    Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, RIM))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(10))
+fn hairline_row(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    asteroid_ui::paint_hairline(ui.painter(), rect, asteroid_ui::hairline());
+}
+
+fn section_label(ui: &mut egui::Ui, text: &str) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left(), rect.bottom() - 2.0),
+        Align2::LEFT_BOTTOM,
+        text,
+        asteroid_ui::font_bold(10.0),
+        asteroid_ui::text_muted(),
+    );
 }
 
 fn paint_bar(p: &Painter, rect: Rect, frac: f32, color: Color32) {
-    let radius = CornerRadius::same((rect.height() * 0.5_f32).clamp(1.0, 5.0) as u8);
-    p.rect_filled(rect, radius, BG);
+    let radius = CornerRadius::same((rect.height() * 0.5_f32).round().clamp(1.0, 4.0) as u8);
+    p.rect_filled(rect, radius, Color32::from_white_alpha(51));
     let f = frac.clamp(0.0, 1.0);
     if f > 0.005 && rect.width() > 2.0 {
         let min_w = rect.height().min(rect.width());
@@ -1888,133 +1919,151 @@ fn paint_bar(p: &Painter, rect: Rect, frac: f32, color: Color32) {
     }
 }
 
-fn paint_message_pill(ui: &egui::Ui, rect: Rect, text: &str, color: Color32) {
-    let p = ui.painter();
-    let radius = CornerRadius::same(10);
-    p.rect_filled(rect, radius, CARD);
-    p.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, color.gamma_multiply(0.55_f32)),
+fn paint_bolt(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let s = size.max(4.0);
+    let top = vec![
+        center + vec2(0.18 * s, -0.52 * s),
+        center + vec2(-0.30 * s, 0.08 * s),
+        center + vec2(0.0, 0.08 * s),
+    ];
+    let bot = vec![
+        center + vec2(-0.18 * s, 0.52 * s),
+        center + vec2(0.30 * s, -0.08 * s),
+        center + vec2(0.0, -0.08 * s),
+    ];
+    painter.add(egui::Shape::convex_polygon(top, color, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(bot, color, Stroke::NONE));
+}
+
+fn battery_values(battery: Option<&BatteryInfo>) -> (String, Color32, bool) {
+    match battery {
+        Some(b) => (format!("{}%", b.capacity), battery_tone(b), b.charging),
+        None => ("--%".to_string(), asteroid_ui::text_muted(), false),
+    }
+}
+
+fn paint_battery_icon(
+    painter: &Painter,
+    body: Rect,
+    capacity: Option<u8>,
+    charging: bool,
+    color: Color32,
+) {
+    painter.rect_stroke(
+        body,
+        CornerRadius::same(3),
+        Stroke::new(1.3, color),
         egui::StrokeKind::Inside,
     );
-    p.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 3.5_f32, color);
-    let font = FontId::proportional(10.5);
-    let max_w = (rect.width() - 34.0).max(20.0);
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, max_w);
+    let cap_rect = Rect::from_min_size(
+        pos2(body.right() + 1.0, body.center().y - 2.5),
+        vec2(2.0, 5.0),
+    );
+    painter.rect_filled(cap_rect, CornerRadius::same(1), color);
+    if let Some(cap) = capacity {
+        let inner_w = (body.width() - 4.0).max(0.0);
+        let w = inner_w * (cap as f32 / 100.0).clamp(0.0, 1.0);
+        if w > 0.5 {
+            let fill = Rect::from_min_size(
+                pos2(body.left() + 2.0, body.top() + 2.0),
+                vec2(w, body.height() - 4.0),
+            );
+            painter.rect_filled(fill, CornerRadius::same(1), color);
+        }
+    }
+    if charging {
+        paint_bolt(painter, body.center(), body.height() * 0.95, asteroid_ui::WHITE);
+    }
+}
+
+fn battery_inline(painter: &Painter, battery: Option<&BatteryInfo>, right_center: Pos2) {
+    let (text, tone, charging) = battery_values(battery);
+    let galley = painter.layout_no_wrap(text, asteroid_ui::font_bold(12.0), tone);
+    let tw = galley.size().x;
+    let body_w = 20.0_f32;
+    let body_h = 10.0_f32;
+    let gap = 4.0_f32;
+    let bolt_w = if charging { 10.0 } else { 0.0 };
+    let total_w = body_w + gap + bolt_w + tw;
+    let left = right_center.x - total_w;
+    let body = Rect::from_min_size(
+        pos2(left, right_center.y - body_h * 0.5),
+        vec2(body_w, body_h),
+    );
+    paint_battery_icon(
+        painter,
+        body,
+        battery.map(|b| b.capacity),
+        charging,
+        tone,
+    );
+    if charging {
+        paint_bolt(
+            painter,
+            pos2(left + body_w + gap + bolt_w * 0.5, right_center.y),
+            10.0,
+            asteroid_ui::WHITE,
+        );
+    }
+    painter.galley(
+        pos2(
+            left + body_w + gap + bolt_w,
+            right_center.y - galley.size().y * 0.5,
+        ),
+        galley,
+        tone,
+    );
+}
+
+fn paint_status_pill(ui: &egui::Ui, rect: Rect, text: &str, dot_color: Color32) {
+    let p = ui.painter();
+    let pill = Rect::from_min_size(
+        pos2(rect.left(), rect.center().y - 17.0),
+        vec2(rect.width(), 34.0),
+    );
+    p.rect_filled(pill, CornerRadius::same(17), Color32::from_black_alpha(110));
+    p.circle_filled(pos2(pill.left() + 16.0, pill.center().y), 3.5, dot_color);
+    let max_w = (pill.width() - 38.0).max(20.0);
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        asteroid_ui::font_regular(11.5),
+        asteroid_ui::WHITE,
+        max_w,
+    );
     job.wrap.max_rows = 2;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let galley = p.layout_job(job);
     let pos = pos2(
-        rect.left() + 26.0,
-        rect.center().y - galley.size().y * 0.5_f32,
+        pill.left() + 29.0,
+        pill.center().y - galley.size().y * 0.5,
     );
-    p.galley(pos, galley, color);
+    p.galley(pos, galley, asteroid_ui::WHITE);
 }
 
-fn battery_pill(ui: &mut egui::Ui, battery: Option<&BatteryInfo>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(86.0, 26.0), Sense::hover());
-    let radius = CornerRadius::same(13);
-    let (cap, accent, charging, exists) = match battery {
-        Some(b) => {
-            let col = if b.charging {
-                EMERALD
-            } else if b.capacity <= 15 {
-                CORAL
-            } else if b.capacity <= 30 {
-                AMBER
-            } else {
-                TEXT
-            };
-            (b.capacity, col, b.charging, true)
-        }
-        None => (0u8, MUTED, false, false),
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, radius, CARD);
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, RIM), egui::StrokeKind::Inside);
-    let cy = rect.center().y;
-    let icon_col = if exists {
-        accent
-    } else {
-        MUTED.gamma_multiply(0.7_f32)
-    };
-    let body = Rect::from_min_size(pos2(rect.left() + 10.0, cy - 5.5), vec2(19.0, 11.0));
-    p.rect_stroke(
-        body,
-        CornerRadius::same(2),
-        Stroke::new(1.3_f32, icon_col),
-        egui::StrokeKind::Inside,
-    );
-    p.rect_filled(
-        Rect::from_min_size(pos2(body.right() + 1.0, cy - 2.5), vec2(2.0, 5.0)),
-        CornerRadius::same(1),
-        icon_col,
-    );
-    if exists && cap > 0 {
-        let inner_w = (body.width() - 4.0).max(0.0);
-        let w = inner_w * (cap as f32 / 100.0).clamp(0.0, 1.0);
-        if w > 0.5 {
-            p.rect_filled(
-                Rect::from_min_size(pos2(body.left() + 2.0, body.top() + 2.0), vec2(w, body.height() - 4.0)),
-                CornerRadius::same(1),
-                accent,
-            );
-        }
-    }
-    let text = if exists {
-        format!("{cap}%")
-    } else {
-        "--%".to_string()
-    };
-    p.text(
-        pos2(rect.left() + 36.0, cy),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(12.5),
-        if exists { accent } else { MUTED },
-    );
-    if charging {
-        let bx = rect.right() - 14.0;
-        let top = vec![
-            pos2(bx + 1.8, cy - 6.0),
-            pos2(bx - 2.6, cy + 0.8),
-            pos2(bx + 0.2, cy + 0.8),
-        ];
-        let bot = vec![
-            pos2(bx - 1.8, cy + 6.0),
-            pos2(bx + 2.6, cy - 0.8),
-            pos2(bx - 0.2, cy - 0.8),
-        ];
-        p.add(egui::Shape::convex_polygon(top, accent, Stroke::NONE));
-        p.add(egui::Shape::convex_polygon(bot, accent, Stroke::NONE));
+fn paint_sort_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let s = size.max(4.0);
+    let stroke = Stroke::new(1.7_f32, color);
+    for (i, w) in [0.82_f32, 0.58, 0.34].iter().enumerate() {
+        let y = center.y + (i as f32 - 1.0) * s * 0.30;
+        let x0 = center.x - 0.5 * s * *w;
+        painter.line_segment([pos2(x0, y), pos2(x0 + s * *w, y)], stroke);
     }
 }
 
 fn metrics_strip(ui: &mut egui::Ui, snap: &Snapshot, sort: SortMode, lang: Lang) -> bool {
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-    let cell_w = w / 5.0_f32;
+    let strip_h = 46.0_f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, strip_h), Sense::hover());
+    let cell_w = w / 6.0_f32;
     let sort_rect = Rect::from_min_size(
-        pos2(rect.left() + 4.0 * cell_w, rect.top()),
-        vec2(cell_w, rect.height()),
+        pos2(rect.left() + 5.0 * cell_w, rect.top()),
+        vec2(cell_w, strip_h),
     );
     let sort_resp = ui.interact(sort_rect, egui::Id::unique("ai35g-top-sort-cell"), Sense::click());
-    let p = ui.painter();
-
-    let radius = CornerRadius::same(12);
-    p.rect_filled(rect, radius, CARD);
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, RIM), egui::StrokeKind::Inside);
 
     let ram_pct = pct_u64(snap.mem_used_kb, snap.mem_total_kb);
-    let ram_col = if ram_pct >= 85.0 {
-        CORAL
-    } else if ram_pct >= 70.0 {
-        AMBER
-    } else {
-        TEXT
-    };
+    let ram_col = ram_color(ram_pct);
     let temp_txt = match snap.temp_c {
         Some(t) => format!("{}°C", dec_str(lang, t as f64, 1)),
         None => "—".to_string(),
@@ -2024,144 +2073,167 @@ fn metrics_strip(ui: &mut egui::Ui, snap: &Snapshot, sort: SortMode, lang: Lang)
     } else {
         "—".to_string()
     };
-    let vals: [(&str, String, Color32); 4] = [
+    let (batt_txt, batt_col, charging) = battery_values(snap.battery.as_ref());
+    let vals: [(&str, String, Color32); 5] = [
         ("CPU", format!("{:.0}%", snap.cpu_pct), cpu_color(snap.cpu_pct)),
         ("RAM", format!("{:.0}%", ram_pct), ram_col),
         ("TEMP", temp_txt, temp_color(snap.temp_c)),
-        (lang.t("ATIVO", "UP"), up_txt, TEXT),
+        (lang.t("ATIVO", "UP"), up_txt, asteroid_ui::WHITE),
+        (lang.t("BATERIA", "BATTERY"), batt_txt, batt_col),
     ];
-    let label_font = FontId::proportional(9.2);
-    let value_font = FontId::proportional(12.5);
-    for (i, (label, value, col)) in vals.iter().enumerate() {
-        let x = rect.left() + i as f32 * cell_w;
-        p.text(
-            pos2(x + 10.0, rect.top() + 4.5),
-            Align2::LEFT_TOP,
-            *label,
-            label_font.clone(),
-            MUTED,
-        );
-        let v = elide_to_width(ui, value, value_font.clone(), cell_w - 14.0);
-        p.text(
-            pos2(x + 10.0, rect.top() + 17.0),
-            Align2::LEFT_TOP,
-            v,
-            value_font.clone(),
-            *col,
-        );
+    let label_font = asteroid_ui::font_bold(8.8);
+    let value_font = asteroid_ui::font_bold(13.0);
+    let pad_l = 6.0_f32;
+    let mut elided: Vec<String> = vals
+        .iter()
+        .map(|(_, value, _)| elide_to_width(ui, value, value_font.clone(), cell_w - 8.0))
+        .collect();
+    if charging {
+        elided[4] = elide_to_width(ui, &vals[4].1, value_font.clone(), cell_w - 20.0);
     }
-    for i in 1..5 {
-        let x = rect.left() + i as f32 * cell_w;
-        p.line_segment(
-            [pos2(x, rect.top() + 8.0), pos2(x, rect.bottom() - 8.0)],
-            Stroke::new(1.0_f32, RIM.gamma_multiply(0.75_f32)),
-        );
-    }
+    let sort_txt = elide_to_width(ui, sort.label(), value_font.clone(), cell_w - 10.0);
+    let pressed = sort_resp.is_pointer_button_down_on();
 
-    // Sort cell (5th): tap cycles CPU -> RAM -> A-Z.
-    if sort_resp.is_pointer_button_down_on() {
-        p.rect_filled(sort_rect.shrink(3.0), CornerRadius::same(9), CARD_ALT);
+    {
+        let p = ui.painter();
+        if pressed {
+            p.rect_filled(
+                sort_rect.shrink2(vec2(3.0, 3.0)),
+                CornerRadius::same(8),
+                Color32::from_white_alpha(24),
+            );
+        }
+        for (i, (label, _, col)) in vals.iter().enumerate() {
+            let left = rect.left() + i as f32 * cell_w;
+            let cx = left + pad_l;
+            p.text(
+                pos2(cx, rect.top() + 7.0),
+                Align2::LEFT_CENTER,
+                *label,
+                label_font.clone(),
+                asteroid_ui::text_muted(),
+            );
+            if i == 4 && charging {
+                paint_bolt(p, pos2(cx + 4.5, rect.top() + 27.5), 9.0, asteroid_ui::WHITE);
+                p.text(
+                    pos2(cx + 12.0, rect.top() + 27.5),
+                    Align2::LEFT_CENTER,
+                    &elided[4],
+                    value_font.clone(),
+                    *col,
+                );
+            } else {
+                p.text(
+                    pos2(cx, rect.top() + 27.5),
+                    Align2::LEFT_CENTER,
+                    &elided[i],
+                    value_font.clone(),
+                    *col,
+                );
+            }
+        }
+        for i in 1..6 {
+            let x = rect.left() + i as f32 * cell_w;
+            p.line_segment(
+                [pos2(x, rect.top() + 11.0), pos2(x, rect.bottom() - 11.0)],
+                Stroke::new(1.0, asteroid_ui::hairline()),
+            );
+        }
+        let sort_left = sort_rect.left() + pad_l;
+        paint_sort_icon(p, pos2(sort_left + 4.5, rect.top() + 7.0), 9.0, asteroid_ui::text_muted());
+        p.text(
+            pos2(sort_left + 13.0, rect.top() + 7.0),
+            Align2::LEFT_CENTER,
+            lang.t("ORDEM", "SORT"),
+            label_font,
+            asteroid_ui::text_muted(),
+        );
+        p.text(
+            pos2(sort_left, rect.top() + 27.5),
+            Align2::LEFT_CENTER,
+            sort_txt,
+            value_font,
+            if pressed {
+                asteroid_ui::warning()
+            } else {
+                asteroid_ui::WHITE
+            },
+        );
     }
-    let sx = sort_rect.left() + 9.0;
-    p.text(
-        pos2(sx, rect.top() + 4.5),
-        Align2::LEFT_TOP,
-        lang.t("ORDEM", "SORT"),
-        label_font,
-        MUTED,
-    );
-    let iy = rect.top() + 24.0;
-    for (k, bw) in [8.0_f32, 5.5_f32, 3.0_f32].iter().enumerate() {
-        let y = iy - 4.0 + k as f32 * 3.6;
-        p.line_segment([pos2(sx, y), pos2(sx + bw, y)], Stroke::new(1.6_f32, CYAN));
-    }
-    let sv = elide_to_width(ui, sort.label(), value_font.clone(), cell_w - 36.0);
-    p.text(
-        pos2(sx + 13.0, rect.top() + 17.0),
-        Align2::LEFT_TOP,
-        sv,
-        value_font,
-        CYAN,
-    );
     sort_resp.clicked()
 }
 
-fn process_row(ui: &mut egui::Ui, p: &ProcInfo, selected: bool, lang: Lang) -> bool {
+fn process_row(ui: &mut egui::Ui, p: &ProcInfo, lang: Lang) -> bool {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
     let pressed = resp.is_pointer_button_down_on();
-    let fill = if selected {
-        INDIGO.gamma_multiply(0.30_f32)
-    } else if pressed {
-        CARD_ALT
-    } else {
-        CARD
-    };
-    let radius = CornerRadius::same(9);
-    {
-        let pnt = ui.painter();
-        pnt.rect_filled(rect, radius, fill);
-        if selected {
-            pnt.rect_stroke(
-                rect,
-                radius,
-                Stroke::new(1.0_f32, INDIGO.gamma_multiply(0.85_f32)),
-                egui::StrokeKind::Inside,
-            );
-            let bar = Rect::from_min_size(
-                pos2(rect.left() + 1.0, rect.top() + 7.0),
-                vec2(3.0, rect.height() - 14.0),
-            );
-            pnt.rect_filled(bar, CornerRadius::same(2), INDIGO);
-        }
-    }
-    let cy = rect.center().y;
-    // Two compact lines on the left: name on top, pid/user/state below.
-    let name_y = rect.top() + 10.0;
-    let sub_y = rect.top() + 23.2;
-    let ram_w = 54.0_f32;
-    let cpu_w = 52.0_f32;
-    let pad_r = 10.0_f32;
-    let ram_right = rect.right() - pad_r;
-    let cpu_right = ram_right - ram_w - 4.0;
-    let name_left = rect.left() + 25.0;
-    let name_max = (cpu_right - cpu_w - 8.0 - name_left).max(20.0);
-    let name_font = FontId::proportional(12.6);
-    let name_col = if p.is_self { CYAN } else { TEXT };
-    let name_txt = elide_to_width(ui, &p.name, name_font.clone(), name_max);
-    let sub_font = FontId::proportional(9.3);
+    let name_left = rect.left() + 44.0;
+    let pad_r = 4.0_f32;
+    let right_w = 64.0_f32;
+    let name_max = (rect.right() - pad_r - right_w - 8.0 - name_left).max(40.0);
+    let name_txt = elide_to_width(ui, &p.name, asteroid_ui::font_bold(16.0), name_max);
     let sub_raw = format!("{} · {} · {}", p.pid, p.user, state_label(lang, p.state));
-    let sub_txt = elide_to_width(ui, &sub_raw, sub_font.clone(), name_max);
-    let cpu_font = FontId::proportional(12.0);
+    let sub_txt = elide_to_width(ui, &sub_raw, asteroid_ui::font_regular(11.5), name_max);
     let cpu_txt = format!("{}%", dec_str(lang, p.cpu_pct as f64, 1));
-    let cpu_col = if p.cpu_pct >= 50.0 {
-        AMBER
-    } else if p.cpu_pct >= 1.0 {
-        CYAN
-    } else {
-        MUTED
-    };
     let ram_txt = fmt_kb_short(p.rss_kb);
-    {
-        let pnt = ui.painter();
-        pnt.circle_filled(pos2(rect.left() + 15.0, name_y), 3.0_f32, state_color(p.state));
-        pnt.text(pos2(name_left, name_y), Align2::LEFT_CENTER, name_txt, name_font, name_col);
-        pnt.text(pos2(name_left, sub_y), Align2::LEFT_CENTER, sub_txt, sub_font, MUTED);
-        pnt.text(
-            pos2(cpu_right, cy),
-            Align2::RIGHT_CENTER,
-            cpu_txt,
-            cpu_font.clone(),
-            cpu_col,
-        );
-        pnt.text(
-            pos2(ram_right, cy),
-            Align2::RIGHT_CENTER,
-            ram_txt,
-            cpu_font,
-            MUTED,
-        );
+    let cpu_col = if p.cpu_pct >= 50.0 {
+        asteroid_ui::warning()
+    } else if p.cpu_pct >= 1.0 {
+        asteroid_ui::WHITE
+    } else {
+        asteroid_ui::text_muted()
+    };
+    let pnt = ui.painter();
+    if pressed {
+        pnt.rect_filled(rect, CornerRadius::same(10), Color32::from_white_alpha(28));
     }
+    let disc_c = pos2(rect.left() + 19.0, rect.center().y);
+    asteroid_ui::paint_circle_disc(
+        pnt,
+        disc_c,
+        16.0,
+        asteroid_ui::WHITE,
+        if pressed { 0.28 } else { 0.16 },
+    );
+    pnt.circle_filled(disc_c, 4.0, state_color(p.state));
+    if p.is_self {
+        pnt.circle_stroke(disc_c, 7.2, Stroke::new(1.1, asteroid_ui::WHITE));
+    }
+    let name_y = rect.top() + 19.0;
+    let sub_y = rect.top() + 37.5;
+    pnt.text(
+        pos2(name_left, name_y),
+        Align2::LEFT_CENTER,
+        name_txt,
+        asteroid_ui::font_bold(16.0),
+        asteroid_ui::WHITE,
+    );
+    pnt.text(
+        pos2(name_left, sub_y),
+        Align2::LEFT_CENTER,
+        sub_txt,
+        asteroid_ui::font_regular(11.5),
+        asteroid_ui::text_muted(),
+    );
+    pnt.text(
+        pos2(rect.right() - pad_r, name_y),
+        Align2::RIGHT_CENTER,
+        cpu_txt,
+        asteroid_ui::font_bold(13.0),
+        cpu_col,
+    );
+    pnt.text(
+        pos2(rect.right() - pad_r, sub_y),
+        Align2::RIGHT_CENTER,
+        ram_txt,
+        asteroid_ui::font_regular(11.5),
+        asteroid_ui::text_muted(),
+    );
+    let hy = rect.bottom() - 0.5;
+    pnt.line_segment(
+        [pos2(rect.left(), hy), pos2(rect.right(), hy)],
+        Stroke::new(1.0, asteroid_ui::hairline()),
+    );
     resp.clicked()
 }
 
@@ -2170,145 +2242,78 @@ fn core_row(ui: &mut egui::Ui, label: &str, pct: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(w, 19.0), Sense::hover());
     let p = ui.painter();
     let cy = rect.center().y;
-    let label_w = 42.0_f32;
-    let pct_w = 44.0_f32;
+    let label_w = 44.0_f32;
+    let pct_w = 42.0_f32;
     p.text(
         pos2(rect.left(), cy),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(10.5),
-        MUTED,
+        asteroid_ui::font_regular(10.5),
+        asteroid_ui::text_muted(),
     );
     let bar = Rect::from_min_max(
-        pos2(rect.left() + label_w, cy - 3.5),
-        pos2(rect.right() - pct_w - 6.0, cy + 3.5),
+        pos2(rect.left() + label_w, cy - 2.5),
+        pos2(rect.right() - pct_w - 6.0, cy + 2.5),
     );
     paint_bar(p, bar, pct / 100.0, cpu_color(pct));
     p.text(
         pos2(rect.right(), cy),
         Align2::RIGHT_CENTER,
         format!("{pct:.0}%"),
-        FontId::proportional(11.5),
-        TEXT,
+        asteroid_ui::font_bold(11.5),
+        asteroid_ui::WHITE,
     );
 }
 
 fn metric_row(ui: &mut egui::Ui, label: &str, value: &str, pct: f64, color: Color32) {
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 15.0), Sense::hover());
-    {
-        let p = ui.painter();
-        p.text(
-            pos2(rect.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(11.0),
-            MUTED,
-        );
-        let vf = FontId::proportional(11.0);
-        let v = elide_to_width(ui, value, vf.clone(), w * 0.72);
-        p.text(pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, v, vf, TEXT);
-    }
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+    let v = elide_to_width(ui, value, asteroid_ui::font_regular(11.0), w * 0.72);
+    let p = ui.painter();
+    p.text(
+        pos2(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        asteroid_ui::font_bold(12.5),
+        asteroid_ui::WHITE,
+    );
+    p.text(
+        pos2(rect.right(), rect.center().y),
+        Align2::RIGHT_CENTER,
+        v,
+        asteroid_ui::font_regular(11.0),
+        asteroid_ui::text_muted(),
+    );
     ui.add_space(3.0);
-    let (brect, _) = ui.allocate_exact_size(vec2(w, 8.0), Sense::hover());
+    let (brect, _) = ui.allocate_exact_size(vec2(w, 5.0), Sense::hover());
     paint_bar(ui.painter(), brect, (pct / 100.0) as f32, color);
 }
 
-fn info_cell(
-    ui: &mut egui::Ui,
-    w: f32,
-    h: f32,
-    label: &str,
-    value: &str,
-    value_col: Color32,
-    _lang: Lang,
-) {
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    let value_font = FontId::proportional(12.5);
-    let v_txt = elide_to_width(ui, value, value_font.clone(), rect.width());
+fn kv_row(ui: &mut egui::Ui, label: &str, value: &str, value_col: Color32) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let vf = asteroid_ui::font_bold(13.0);
+    let v = elide_to_width(ui, value, vf.clone(), w * 0.62);
     let p = ui.painter();
     p.text(
-        pos2(rect.left(), rect.top() + 1.0),
-        Align2::LEFT_TOP,
+        pos2(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
         label,
-        FontId::proportional(9.2),
-        MUTED,
+        asteroid_ui::font_regular(12.0),
+        asteroid_ui::text_muted(),
     );
     p.text(
-        pos2(rect.left(), rect.bottom() - 2.0),
-        Align2::LEFT_BOTTOM,
-        v_txt,
-        value_font,
+        pos2(rect.right(), rect.center().y),
+        Align2::RIGHT_CENTER,
+        v,
+        vf,
         value_col,
     );
-}
-
-fn back_button(ui: &mut egui::Ui, w: f32, h: f32, lang: Lang) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let pressed = resp.is_pointer_button_down_on();
-    let radius = CornerRadius::same(12);
-    let p = ui.painter();
-    p.rect_filled(rect, radius, if pressed { CARD_ALT } else { CARD });
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, RIM), egui::StrokeKind::Inside);
-    let cy = rect.center().y;
-    let cx = rect.left() + 17.0;
-    let st = Stroke::new(1.8_f32, CYAN);
-    p.line_segment([pos2(cx + 3.0, cy - 5.0), pos2(cx - 2.0, cy)], st);
-    p.line_segment([pos2(cx - 2.0, cy), pos2(cx + 3.0, cy + 5.0)], st);
-    p.text(
-        pos2(rect.left() + 28.0, cy),
-        Align2::LEFT_CENTER,
-        lang.t("Voltar", "Back"),
-        FontId::proportional(13.0),
-        TEXT,
+    let hy = rect.bottom() - 0.5;
+    p.line_segment(
+        [pos2(rect.left(), hy), pos2(rect.right(), hy)],
+        Stroke::new(1.0, asteroid_ui::hairline()),
     );
-    resp.clicked()
-}
-
-fn action_button(
-    ui: &mut egui::Ui,
-    w: f32,
-    h: f32,
-    title: &str,
-    sub: &str,
-    danger: bool,
-    enabled: bool,
-) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let radius = CornerRadius::same(14);
-    let (bg0, border, title_col, sub_col) = if !enabled {
-        (CARD, RIM, MUTED.gamma_multiply(0.7_f32), MUTED.gamma_multiply(0.45_f32))
-    } else if danger {
-        (
-            CORAL.gamma_multiply(0.88_f32),
-            CORAL,
-            Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            TEXT.gamma_multiply(0.75_f32),
-        )
-    } else {
-        (CARD_ALT, AMBER.gamma_multiply(0.65_f32), AMBER, MUTED)
-    };
-    let pressed = enabled && resp.is_pointer_button_down_on();
-    let bg = if pressed { bg0.gamma_multiply(0.78_f32) } else { bg0 };
-    let p = ui.painter();
-    p.rect_filled(rect, radius, bg);
-    p.rect_stroke(rect, radius, Stroke::new(1.2_f32, border), egui::StrokeKind::Inside);
-    let cy = rect.center().y;
-    p.text(
-        pos2(rect.center().x, cy - 7.0),
-        Align2::CENTER_CENTER,
-        title,
-        FontId::proportional(14.0),
-        title_col,
-    );
-    p.text(
-        pos2(rect.center().x, cy + 10.0),
-        Align2::CENTER_CENTER,
-        sub,
-        FontId::proportional(9.0),
-        sub_col,
-    );
-    enabled && resp.clicked()
 }
 
 fn draw_nav_bar(ui: &mut egui::Ui, tab: &mut Tab, lang: Lang) -> bool {
@@ -2316,6 +2321,12 @@ fn draw_nav_bar(ui: &mut egui::Ui, tab: &mut Tab, lang: Lang) -> bool {
         (Tab::Processes, lang.t("Processos", "Processes")),
         (Tab::System, lang.t("Sistema", "System")),
     ];
+    let max_rect = ui.max_rect();
+    let top_y = max_rect.top();
+    ui.painter().line_segment(
+        [pos2(max_rect.left(), top_y - 2.0), pos2(max_rect.right(), top_y - 2.0)],
+        Stroke::new(1.0, asteroid_ui::hairline()),
+    );
     let total_w = ui.available_width();
     let cell_w = total_w / items.len() as f32;
     let mut clicked = false;
@@ -2323,24 +2334,39 @@ fn draw_nav_bar(ui: &mut egui::Ui, tab: &mut Tab, lang: Lang) -> bool {
     ui.horizontal(|ui| {
         for &(id, lbl) in items {
             let active = *tab == id;
-            let (rect, resp) = ui.allocate_exact_size(vec2(cell_w, 46.0), Sense::click());
-            let plate =
-                Rect::from_center_size(pos2(rect.center().x, rect.top() + 17.0), vec2(44.0, 28.0));
-            if active {
-                ui.painter().rect_filled(
-                    plate,
-                    CornerRadius::same(14),
-                    INDIGO.gamma_multiply(0.32_f32),
-                );
-            }
-            let ic = if active { CYAN } else { MUTED };
-            paint_nav_icon(ui, id, plate.center(), ic);
+            let (rect, resp) = ui.allocate_exact_size(vec2(cell_w, NAV_ITEM_H), Sense::click());
+            let pressed = resp.is_pointer_button_down_on();
+            let disc_c = pos2(rect.center().x, rect.top() + 19.0);
+            let alpha = if active {
+                0.32
+            } else if pressed {
+                0.28
+            } else {
+                0.16
+            };
+            asteroid_ui::paint_circle_disc(ui.painter(), disc_c, 19.0, asteroid_ui::WHITE, alpha);
+            let icon_col = if active {
+                asteroid_ui::WHITE
+            } else {
+                asteroid_ui::text_muted()
+            };
+            paint_nav_icon(ui.painter(), id, disc_c, icon_col);
+            let label_col = if active {
+                asteroid_ui::WHITE
+            } else {
+                asteroid_ui::text_muted()
+            };
+            let label_font = if active {
+                asteroid_ui::font_bold(11.5)
+            } else {
+                asteroid_ui::font_regular(11.5)
+            };
             ui.painter().text(
-                pos2(rect.center().x, rect.bottom() - 7.0),
+                pos2(rect.center().x, rect.top() + 45.0),
                 Align2::CENTER_CENTER,
                 lbl,
-                FontId::proportional(10.0),
-                if active { TEXT } else { MUTED },
+                label_font,
+                label_col,
             );
             if resp.clicked() {
                 *tab = id;
@@ -2351,24 +2377,23 @@ fn draw_nav_bar(ui: &mut egui::Ui, tab: &mut Tab, lang: Lang) -> bool {
     clicked
 }
 
-fn paint_nav_icon(ui: &egui::Ui, tab: Tab, c: Pos2, col: Color32) {
-    let p = ui.painter();
-    let st = Stroke::new(1.8_f32, col);
+fn paint_nav_icon(painter: &Painter, tab: Tab, c: Pos2, col: Color32) {
+    let st = Stroke::new(1.9_f32, col);
     match tab {
         Tab::Processes => {
-            for dy in [-4.5_f32, 0.0_f32, 4.5_f32] {
-                p.circle_filled(pos2(c.x - 6.0, c.y + dy), 1.5_f32, col);
-                p.line_segment([pos2(c.x - 2.0, c.y + dy), pos2(c.x + 7.0, c.y + dy)], st);
+            for dy in [-5.0_f32, 0.0_f32, 5.0_f32] {
+                painter.circle_filled(pos2(c.x - 6.5, c.y + dy), 1.35_f32, col);
+                painter.line_segment([pos2(c.x - 3.0, c.y + dy), pos2(c.x + 7.5, c.y + dy)], st);
             }
         }
         Tab::System => {
             let base_y = c.y + 5.5_f32;
             for (dx, h) in [(-5.0_f32, 5.0_f32), (-0.5_f32, 9.0_f32), (4.0_f32, 7.0_f32)] {
                 let x = c.x + dx;
-                p.line_segment([pos2(x, base_y), pos2(x, base_y - h)], Stroke::new(2.4_f32, col));
+                painter.line_segment([pos2(x, base_y), pos2(x, base_y - h)], Stroke::new(2.2_f32, col));
             }
-            p.line_segment(
-                [pos2(c.x - 8.5, base_y + 1.0), pos2(c.x + 8.5, base_y + 1.0)],
+            painter.line_segment(
+                [pos2(c.x - 8.5, base_y + 1.5), pos2(c.x + 8.5, base_y + 1.5)],
                 Stroke::new(1.2_f32, col.gamma_multiply(0.7_f32)),
             );
         }
@@ -2623,6 +2648,7 @@ mod tests {
     fn renders_all_views_without_panicking() {
         for lang in [Lang::Pt, Lang::En] {
             let ctx = egui::Context::default();
+            asteroid_ui::setup(&ctx);
             let mut app = headless_app(lang, sample_snapshot());
             for _ in 0..3 {
                 let out = run_frame(&ctx, &mut app);
@@ -2688,6 +2714,79 @@ mod tests {
         }
     }
 
+    fn collect_text_shapes(shape: &egui::Shape, out: &mut Vec<(Pos2, String)>) {
+        match shape {
+            egui::Shape::Text(ts) => out.push((ts.pos, ts.galley.text().to_owned())),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_text_shapes(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn metrics_strip_values_are_never_elided() {
+        for lang in [Lang::Pt, Lang::En] {
+            let ctx = egui::Context::default();
+            asteroid_ui::setup(&ctx);
+            let mut snap = sample_snapshot();
+            snap.cpu_pct = 100.0;
+            snap.mem_used_kb = snap.mem_total_kb;
+            snap.temp_c = Some(100.0);
+            snap.battery = Some(BatteryInfo {
+                capacity: 100,
+                state: BatteryState::Charging,
+                charging: true,
+            });
+            for uptime in [10 * 3600 + 5 * 60, 23 * 3600 + 59 * 60] {
+                snap.uptime_secs = uptime;
+                let mut app = headless_app(lang, snap.clone());
+                for _ in 0..2 {
+                    let _ = run_frame(&ctx, &mut app);
+                }
+                let expected_up = fmt_uptime_short(uptime);
+                let expected_temp = format!("{}°C", dec_str(lang, 100.0, 1));
+                for sort in [SortMode::Cpu, SortMode::Memory, SortMode::Name] {
+                    app.sort = sort;
+                    let out = run_frame(&ctx, &mut app);
+                    let mut texts = Vec::new();
+                    for cs in &out.shapes {
+                        collect_text_shapes(&cs.shape, &mut texts);
+                    }
+                    let strip: Vec<String> = texts
+                        .into_iter()
+                        .filter(|(pos, _)| pos.y >= 86.0 && pos.y <= 136.0)
+                        .map(|(_, s)| s)
+                        .collect();
+                    for t in &strip {
+                        assert!(
+                            !t.contains('…'),
+                            "elided metrics text {t:?} ({lang:?}, {sort:?}, uptime {expected_up})"
+                        );
+                    }
+                    for needle in [
+                        "CPU",
+                        "RAM",
+                        "TEMP",
+                        "100%",
+                        expected_temp.as_str(),
+                        expected_up.as_str(),
+                        sort.label(),
+                        lang.t("ATIVO", "UP"),
+                        lang.t("BATERIA", "BATTERY"),
+                        lang.t("ORDEM", "SORT"),
+                    ] {
+                        assert!(
+                            strip.iter().any(|t| t == needle),
+                            "missing {needle:?} in {strip:?} ({lang:?}, {sort:?}, uptime {expected_up})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     fn frame_events(ctx: &egui::Context, app: &mut TopApp, events: Vec<egui::Event>) -> usize {
         let raw = egui::RawInput {
@@ -2734,12 +2833,13 @@ mod tests {
     #[test]
     fn touch_flow_sort_select_detail_tabs() {
         let ctx = egui::Context::default();
+        asteroid_ui::setup(&ctx);
         let mut app = headless_app(Lang::Pt, sample_snapshot());
         for _ in 0..2 {
             let _ = run_frame(&ctx, &mut app);
         }
-        // Metrics strip sort cell at (351.6, 67): cycles CPU -> RAM -> A-Z -> CPU.
-        let sort_pos = pos2(352.0, 67.0);
+        // Metrics strip sort cell (last of 6 cells, y 88..134): CPU -> RAM -> A-Z -> CPU.
+        let sort_pos = pos2(358.0, 111.0);
         assert_eq!(app.sort, SortMode::Cpu);
         click_at(&ctx, &mut app, sort_pos);
         assert_eq!(app.sort, SortMode::Memory);
@@ -2749,23 +2849,28 @@ mod tests {
         assert_eq!(app.sort, SortMode::Cpu);
 
         // First row (highest CPU = lipstick, pid 512) opens the detail view.
-        let row_pos = pos2(206.0, 106.0);
+        let row_pos = pos2(206.0, 167.0);
         click_at(&ctx, &mut app, row_pos);
         assert_eq!(app.selected.as_ref().map(|s| s.pid), Some(512));
 
-        // Back button at top-left of the detail view returns to the list.
-        click_at(&ctx, &mut app, pos2(66.0, 67.0));
+        // Left action pill ("Encerrar") arms the graceful pending state.
+        click_at(&ctx, &mut app, pos2(112.0, 373.0));
+        assert!(matches!(app.pending_graceful, Some((512, _))));
+
+        // Back button circle at top-left of the detail view returns to the list.
+        click_at(&ctx, &mut app, pos2(46.0, 110.0));
         assert!(app.selected.is_none());
+        assert!(app.pending_graceful.is_none());
 
         // Select again, then switch to the System tab: selection resets.
         click_at(&ctx, &mut app, row_pos);
         assert_eq!(app.selected.as_ref().map(|s| s.pid), Some(512));
-        click_at(&ctx, &mut app, pos2(297.0, 461.0));
+        click_at(&ctx, &mut app, pos2(297.0, 445.0));
         assert_eq!(app.tab, Tab::System);
         assert!(app.selected.is_none());
 
         // Back to Processes.
-        click_at(&ctx, &mut app, pos2(115.0, 461.0));
+        click_at(&ctx, &mut app, pos2(115.0, 445.0));
         assert_eq!(app.tab, Tab::Processes);
     }
 
@@ -2951,5 +3056,3 @@ mod tests {
         assert!(s2.processes.iter().any(|p| p.is_self));
     }
 }
-
-

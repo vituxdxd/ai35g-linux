@@ -12,3 +12,5 @@ Exec=/usr/bin/ai35g-top
 Terminal=false
 Categories=System;Monitor;
 Keywords=system;process;task;monitor;htop;
+X-Asteroid-Center-Color=#29A600
+X-Asteroid-Outer-Color=#080C00
