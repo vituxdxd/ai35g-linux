@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,6 +11,8 @@ use eframe::egui::{
     Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 use serde::Deserialize;
+
+mod topmost;
 
 const DEFAULT_SOCK_PATH: &str = "/run/ai35g-updater.sock";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -169,17 +172,22 @@ fn action_worker(ctx: egui::Context, cmd_rx: Receiver<Cmd>, ev_tx: Sender<Event>
     }
 }
 
-fn poll_worker(ctx: egui::Context, ev_tx: Sender<Event>) {
+fn poll_worker(ctx: egui::Context, ev_tx: Sender<Event>, foreground: Arc<AtomicBool>) {
+    let self_pid = std::process::id();
     loop {
-        let event = match request("status") {
-            Ok(status) => Event::Snapshot {
-                status,
-                from_action: false,
-            },
-            Err(_) => Event::Unavailable,
-        };
-        let _ = ev_tx.send(event);
-        ctx.request_repaint();
+        let fg = topmost::is_foreground(self_pid);
+        foreground.store(fg, Ordering::Relaxed);
+        if fg {
+            let event = match request("status") {
+                Ok(status) => Event::Snapshot {
+                    status,
+                    from_action: false,
+                },
+                Err(_) => Event::Unavailable,
+            };
+            let _ = ev_tx.send(event);
+            ctx.request_repaint();
+        }
         thread::sleep(POLL_INTERVAL);
     }
 }
@@ -195,6 +203,7 @@ struct UpdatesApp {
     cleanup_confirm_at: Option<Instant>,
     reboot_sent_at: Option<Instant>,
     cursor_hidden: bool,
+    foreground: Arc<AtomicBool>,
 }
 
 impl UpdatesApp {
@@ -234,8 +243,10 @@ impl UpdatesApp {
         let ctx_worker = cc.egui_ctx.clone();
         let ev_worker = ev_tx.clone();
         thread::spawn(move || action_worker(ctx_worker, cmd_rx, ev_worker));
+        let foreground = Arc::new(AtomicBool::new(true));
         let ctx_poll = cc.egui_ctx.clone();
-        thread::spawn(move || poll_worker(ctx_poll, ev_tx));
+        let fg_poll = foreground.clone();
+        thread::spawn(move || poll_worker(ctx_poll, ev_tx, fg_poll));
 
         Self {
             lang: Lang::detect(),
@@ -248,6 +259,7 @@ impl UpdatesApp {
             cleanup_confirm_at: None,
             reboot_sent_at: None,
             cursor_hidden: false,
+            foreground,
         }
     }
 
@@ -352,7 +364,9 @@ impl eframe::App for UpdatesApp {
                         )
                 })
                 .unwrap_or(false);
-        if busy || self.connected.is_none() || self.cleanup_confirm_at.is_some() {
+        if self.foreground.load(Ordering::Relaxed)
+            && (busy || self.connected.is_none() || self.cleanup_confirm_at.is_some())
+        {
             ctx.request_repaint_after(BUSY_REPAINT);
         }
     }

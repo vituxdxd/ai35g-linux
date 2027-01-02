@@ -5,6 +5,7 @@ SRC_URI += " \
     file://0003-launcher-double-tap-clock-sleep.patch \
     file://0004-launcher-android-recents-switcher.patch \
     file://0005-ai35g-raise-existing-window-on-shortcut.patch \
+    file://000-flatmesh.qml \
     file://10-libinput-only.conf \
     file://20-wants-booster.conf \
 "
@@ -19,9 +20,12 @@ do_install:append:ai35g() {
         ${D}${sysconfdir}/systemd/user/asteroid-launcher.service.d/10-libinput-only.conf
     install -m 0644 ${UNPACKDIR}/20-wants-booster.conf \
         ${D}${sysconfdir}/systemd/user/asteroid-launcher.service.d/20-wants-booster.conf
+    install -m 0644 ${UNPACKDIR}/000-flatmesh.qml \
+        ${D}${datadir}/asteroid-launcher/wallpapers/full/000-flatmesh.qml
 }
 
 FILES:${PN}:append:ai35g = " \
     ${sysconfdir}/systemd/user/asteroid-launcher.service.d/10-libinput-only.conf \
     ${sysconfdir}/systemd/user/asteroid-launcher.service.d/20-wants-booster.conf \
+    ${datadir}/asteroid-launcher/wallpapers/full/000-flatmesh.qml \
 "

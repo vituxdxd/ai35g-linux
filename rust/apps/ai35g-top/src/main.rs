@@ -20,6 +20,8 @@ use eframe::egui::{
     Sense, Stroke, Vec2, pos2, vec2,
 };
 
+mod topmost;
+
 // ---------------------------------------------------------------------------
 // Palette (AMOLED black + indigo/cyan accents, shared with Muse Watch)
 // ---------------------------------------------------------------------------
@@ -869,6 +871,7 @@ impl Collector {
 }
 
 fn spawn_poller(ctx: egui::Context, shared: Arc<Shared>) {
+    let self_pid = std::process::id();
     let _ = thread::Builder::new()
         .name("ai35g-top-poll".into())
         .spawn(move || {
@@ -878,6 +881,9 @@ fn spawn_poller(ctx: egui::Context, shared: Arc<Shared>) {
             ctx.request_repaint();
             loop {
                 thread::sleep(Duration::from_millis(1000));
+                if !topmost::is_foreground(self_pid) {
+                    continue;
+                }
                 let snap = collector.take();
                 *lock(&shared.snapshot) = Arc::new(snap);
                 ctx.request_repaint();
@@ -1317,9 +1323,6 @@ impl eframe::App for TopApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Poller wakes us every second; this keeps clocks fresh even if a
-        // sample is slow and makes sure feedback expiry is repainted.
-        ctx.request_repaint_after(Duration::from_millis(1000));
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.selected.is_some() {
                 self.selected = None;

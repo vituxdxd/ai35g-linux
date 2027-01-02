@@ -38,6 +38,10 @@ O kernel rodando hoje no relógio é o `v138 #15`, construído com os 30 patches
 - O HTOP virou o app Rust `ai35g-top` (Monitor), com processos, CPU, memória, temperatura e bateria, e opção de encerrar processos do usuário.
 - A bússola mostra a direção normalmente com `needs_calibration = 1` no `primaryuse.conf` do sensorfw.
 - O canal de atualizações assinado por Ed25519 está implementado em Rust (`ai35g-updaterd`, `ai35g-updates` e `ai35g-updater`). O passo a passo de publicação e recuperação está em [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md).
+ - O fundo animado `FlatMesh` redesenhava a tela umas 11 vezes por segundo no launcher e em todo app Qt, o que gerava uso contínuo de GPU e travamentos visuais. Agora ele inicia parado e pode ser ligado em Configurações > Sistema AI35G. Com o fundo parado, launcher e apps deixaram de gerar IRQs de GPU em repouso.
+ - Nova página Configurações > Sistema AI35G: perfil de energia (Padrão, Turbo e Eco, aplicado pelo `ai35g-powerd`), fundo animado, fechar apps ao apagar a tela e vibração ao tocar. O menu em PT-BR também trocou o rótulo cortado "Modo criado-mudo" por "Modo noturno" e traduziu "Quick Panel" para "Painel rápido".
+ - `ai35g-top` e `ai35g-updates` param de consultar dados e redesenhar quando a janela sai do primeiro plano. Eles perguntam ao compositor por D-Bus qual processo está na frente e retomam a atualização assim que o app é reaberto.
+ - `systemd-networkd-wait-online.service` ficou mascarado no relógio e na receita `ai35g-daemons`, porque a rede é gerenciada pelo ConnMan e o serviço só atrasava o boot. Arquivos systemd gravados fora do pacote também voltaram para permissão 644.
 
 ## O que ainda falta testar ou corrigir
 

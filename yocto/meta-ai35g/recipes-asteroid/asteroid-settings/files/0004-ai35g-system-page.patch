@@ -1,0 +1,188 @@
+diff --git a/src/qml/Ai35gSystemPage.qml b/src/qml/Ai35gSystemPage.qml
+new file mode 100644
+index 0000000..e2cca25
+--- /dev/null
++++ b/src/qml/Ai35gSystemPage.qml
+@@ -0,0 +1,146 @@
++import QtQuick
++import QtQuick.Layouts
++import org.asteroid.controls
++import org.asteroid.utils
++import org.asteroid.settings
++import Nemo.Configuration
++
++Item {
++    property int depth
++    property var pop
++    property bool isPt: Qt.locale().name.startsWith("pt")
++    property string rowHeight: Dims.h(25)
++
++    ConfigurationValue {
++        id: powerProfile
++        key: "/org/asteroidos/settings/ai35g-power-profile"
++        defaultValue: "balanced"
++    }
++
++    ConfigurationValue {
++        id: animatedBackground
++        key: "/org/asteroidos/settings/ai35g-animated-background"
++        defaultValue: false
++    }
++
++    ConfigurationValue {
++        id: closeAppsOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    ConfigurationValue {
++        id: hapticFeedback
++        key: "/desktop/asteroid/vibration"
++        defaultValue: true
++    }
++
++    property var profileLabels: isPt
++        ? ["Padrão", "Turbo", "Eco"]
++        : ["Normal", "Turbo", "Eco"]
++    property var profileValues: ["balanced", "performance", "battery"]
++
++    Flickable {
++        anchors.fill: parent
++        contentHeight: contentColumn.implicitHeight
++        boundsBehavior: Flickable.DragOverBounds
++        flickableDirection: Flickable.VerticalFlick
++
++        Column {
++            id: contentColumn
++            anchors.fill: parent
++
++            Item { width: parent.width; height: Dims.h(21) }
++
++            Label {
++                width: parent.width - Dims.l(12)
++                anchors.horizontalCenter: parent.horizontalCenter
++                text: isPt
++                    ? "Ajustes de desempenho e comportamento do relógio."
++                    : "Performance and behavior tweaks for the watch."
++                color: "#B3FFFFFF"
++                font.pixelSize: Dims.l(4.3)
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++
++            Item { width: parent.width; height: Dims.l(4) }
++
++            OptionCycler {
++                height: rowHeight
++                width: parent.width
++                text: isPt ? "Energia" : "Power"
++                valueArray: profileLabels
++                currentValue: profileLabels[profileValues.indexOf(String(powerProfile.value))] || profileLabels[0]
++                onValueChanged: (value) => {
++                    var v = profileValues[profileLabels.indexOf(value)]
++                    if (v !== undefined && String(powerProfile.value) !== v)
++                        powerProfile.value = v
++                }
++            }
++
++            RowSeparator {}
++
++            LabeledSwitch {
++                height: rowHeight
++                width: parent.width
++                text: isPt ? "Fundo animado" : "Animated background"
++                checked: animatedBackground.value
++                onCheckedChanged: {
++                    if (animatedBackground.value === checked)
++                        return
++                    animatedBackground.value = checked
++                }
++            }
++
++            RowSeparator {}
++
++            LabeledSwitch {
++                height: rowHeight
++                width: parent.width
++                text: isPt ? "Fechar apps ao apagar" : "Close apps on screen off"
++                checked: closeAppsOnSleep.value
++                onCheckedChanged: {
++                    if (closeAppsOnSleep.value === checked)
++                        return
++                    closeAppsOnSleep.value = checked
++                }
++            }
++
++            RowSeparator {}
++
++            LabeledSwitch {
++                height: rowHeight
++                width: parent.width
++                text: isPt ? "Vibração ao tocar" : "Haptic feedback"
++                checked: hapticFeedback.value
++                onCheckedChanged: {
++                    if (hapticFeedback.value === checked)
++                        return
++                    hapticFeedback.value = checked
++                }
++            }
++
++            RowSeparator {}
++
++            Label {
++                width: parent.width - Dims.l(14)
++                anchors.horizontalCenter: parent.horizontalCenter
++                text: isPt
++                    ? "Turbo mantém GPU e CPU no máximo com a tela ligada; Eco limita CPU e GPU para poupar bateria. O fundo animado usa mais GPU e bateria."
++                    : "Turbo keeps GPU and CPU at max while awake; Eco caps CPU and GPU to save battery. Animated background uses more GPU and battery."
++                color: "#99FFFFFF"
++                font.pixelSize: Dims.l(3.8)
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++
++            Item { width: parent.width; height: Dims.l(15) }
++        }
++    }
++
++    PageHeader {
++        id: title
++        text: isPt ? "Sistema AI35G" : "AI35G System"
++    }
++}
+diff --git a/src/qml/main.qml b/src/qml/main.qml
+index 23791bc..fbe1580 100644
+--- a/src/qml/main.qml
++++ b/src/qml/main.qml
+@@ -47,6 +47,7 @@ Application {
+     Component { id: bluetoothLayer;             BluetoothPage  { } }
+     Component { id: wifiLayer;                  WiFiPage       { } }
+     Component { id: displayLayer;               DisplayPage    { } }
++    Component { id: ai35gSystemLayer;            Ai35gSystemPage { } }
+     Component { id: soundLayer;                 SoundPage      { } }
+     Component { id: nightstandLayer;            NightstandPage { } }
+     Component { id: nightstandWatchfaceLayer;   NightstandWatchfacePage { } }
+@@ -87,15 +88,21 @@ Application {
+                     iconName: "ios-display-outline"
+                     onClicked: layerStack.push(displayLayer)
+                 }
++                ListItem {
++                    //% "AI35G System"
++                    title: Qt.locale().name.indexOf("pt") === 0 ? "Sistema AI35G" : "AI35G System"
++                    iconName: "ios-options-outline"
++                    onClicked: layerStack.push(ai35gSystemLayer)
++                }
+                 ListItem {
+                     //% "Nightstand"
+-                    title: qsTrId("id-nightstand-page")
++                    title: Qt.locale().name.indexOf("pt") === 0 ? "Modo noturno" : qsTrId("id-nightstand-page")
+                     iconName: "ios-moon-outline"
+                     onClicked: layerStack.push(nightstandLayer)
+                 }
+                 ListItem {
+                     //% "Quick Panel"
+-                    title: qsTrId("id-quickpanel-page")
++                    title: Qt.locale().name.indexOf("pt") === 0 ? "Painel rápido" : qsTrId("id-quickpanel-page")
+                     iconName: options.value.batteryBottom ? "ios-quickpanel-batterybottom" : "ios-quickpanel-batterytop"
+                     onClicked: layerStack.push(quickPanelLayer)
+                 }

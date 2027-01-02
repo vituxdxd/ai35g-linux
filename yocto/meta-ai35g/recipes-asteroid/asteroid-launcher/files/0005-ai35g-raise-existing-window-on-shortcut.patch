@@ -1,5 +1,5 @@
 diff --git a/src/applauncher/000-default-horizontal.qml b/src/applauncher/000-default-horizontal.qml
-index cdcd723..5be3825 100644
+index cdcd723..54b7b31 100644
 --- a/src/applauncher/000-default-horizontal.qml
 +++ b/src/applauncher/000-default-horizontal.qml
 @@ -34,8 +34,12 @@
@@ -24,7 +24,7 @@ index cdcd723..5be3825 100644
  
              DropShadow {
                  anchors.fill: circleWrapper
-@@ -203,4 +207,18 @@ Item {
+@@ -203,4 +207,48 @@ Item {
              currentPos = Math.round(lowerStop+ratio)
          }
      }
@@ -42,9 +42,39 @@ index cdcd723..5be3825 100644
 +                Ai35gRaise.handleRequest(Lipstick.compositor, value)
 +        }
 +    }
++
++    ConfigurationValue {
++        id: ai35gCloseOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onDisplayOff() {
++            if (ai35gCloseOnSleep.value)
++                Ai35gRaise.closeAll(Lipstick.compositor)
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onAppActiveChanged() {
++            if (!Lipstick.compositor.appActive)
++                Lipstick.compositor.clearKeyboardFocus()
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onTopmostWindowChanged() {
++            var w = Lipstick.compositor.topmostWindow
++            Lipstick.compositor.topmostWindowId = (w && w.window) ? w.window.windowId : 0
++        }
++    }
  }
 diff --git a/src/applauncher/000-vertical.qml b/src/applauncher/000-vertical.qml
-index 9bc7ba6..b1ead80 100644
+index 9bc7ba6..f86780f 100644
 --- a/src/applauncher/000-vertical.qml
 +++ b/src/applauncher/000-vertical.qml
 @@ -14,6 +14,9 @@ import QtQuick
@@ -66,7 +96,7 @@ index 9bc7ba6..b1ead80 100644
              }
  
              DropShadow {
-@@ -250,4 +253,18 @@ Item {
+@@ -250,4 +253,48 @@ Item {
              duration: 150
          }
      }
@@ -84,9 +114,39 @@ index 9bc7ba6..b1ead80 100644
 +                Ai35gRaise.handleRequest(Lipstick.compositor, value)
 +        }
 +    }
++
++    ConfigurationValue {
++        id: ai35gCloseOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onDisplayOff() {
++            if (ai35gCloseOnSleep.value)
++                Ai35gRaise.closeAll(Lipstick.compositor)
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onAppActiveChanged() {
++            if (!Lipstick.compositor.appActive)
++                Lipstick.compositor.clearKeyboardFocus()
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onTopmostWindowChanged() {
++            var w = Lipstick.compositor.topmostWindow
++            Lipstick.compositor.topmostWindowId = (w && w.window) ? w.window.windowId : 0
++        }
++    }
  }
 diff --git a/src/applauncher/001-three-icons-horizontal.qml b/src/applauncher/001-three-icons-horizontal.qml
-index a4964d0..ac39d41 100644
+index a4964d0..d1682e5 100644
 --- a/src/applauncher/001-three-icons-horizontal.qml
 +++ b/src/applauncher/001-three-icons-horizontal.qml
 @@ -34,6 +34,9 @@
@@ -108,7 +168,7 @@ index a4964d0..ac39d41 100644
  
          Item {
              id: circleWrapper
-@@ -188,4 +191,18 @@ ListView {
+@@ -188,4 +191,48 @@ ListView {
  
          currentPos = Math.round(lowerStop+ratio)
      }
@@ -126,9 +186,39 @@ index a4964d0..ac39d41 100644
 +                Ai35gRaise.handleRequest(Lipstick.compositor, value)
 +        }
 +    }
++
++    ConfigurationValue {
++        id: ai35gCloseOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onDisplayOff() {
++            if (ai35gCloseOnSleep.value)
++                Ai35gRaise.closeAll(Lipstick.compositor)
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onAppActiveChanged() {
++            if (!Lipstick.compositor.appActive)
++                Lipstick.compositor.clearKeyboardFocus()
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onTopmostWindowChanged() {
++            var w = Lipstick.compositor.topmostWindow
++            Lipstick.compositor.topmostWindowId = (w && w.window) ? w.window.windowId : 0
++        }
++    }
  }
 diff --git a/src/applauncher/002-two-columns.qml b/src/applauncher/002-two-columns.qml
-index bd07e07..5f717e0 100644
+index bd07e07..8b55db6 100644
 --- a/src/applauncher/002-two-columns.qml
 +++ b/src/applauncher/002-two-columns.qml
 @@ -35,6 +35,9 @@
@@ -150,7 +240,7 @@ index bd07e07..5f717e0 100644
  
          Item {
              id: circleWrapper
-@@ -212,4 +215,18 @@ GridView {
+@@ -212,4 +215,48 @@ GridView {
  
          currentPos = Math.round(lowerStop+ratio)
      }
@@ -168,9 +258,39 @@ index bd07e07..5f717e0 100644
 +                Ai35gRaise.handleRequest(Lipstick.compositor, value)
 +        }
 +    }
++
++    ConfigurationValue {
++        id: ai35gCloseOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onDisplayOff() {
++            if (ai35gCloseOnSleep.value)
++                Ai35gRaise.closeAll(Lipstick.compositor)
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onAppActiveChanged() {
++            if (!Lipstick.compositor.appActive)
++                Lipstick.compositor.clearKeyboardFocus()
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onTopmostWindowChanged() {
++            var w = Lipstick.compositor.topmostWindow
++            Lipstick.compositor.topmostWindowId = (w && w.window) ? w.window.windowId : 0
++        }
++    }
  }
 diff --git a/src/applauncher/003-turbo-list.qml b/src/applauncher/003-turbo-list.qml
-index bfd7603..1e864fb 100644
+index bfd7603..61f3bc9 100644
 --- a/src/applauncher/003-turbo-list.qml
 +++ b/src/applauncher/003-turbo-list.qml
 @@ -36,6 +36,9 @@ import QtQuick
@@ -192,7 +312,7 @@ index bfd7603..1e864fb 100644
  
          Item {
              width: parent.width
-@@ -183,4 +186,18 @@ ListView {
+@@ -183,4 +186,48 @@ ListView {
          var ratio = (contentY%appsView.height)/(appsView.height/6)
          currentPos = Math.round(lowerStop+ratio)
      }
@@ -210,9 +330,39 @@ index bfd7603..1e864fb 100644
 +                Ai35gRaise.handleRequest(Lipstick.compositor, value)
 +        }
 +    }
++
++    ConfigurationValue {
++        id: ai35gCloseOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onDisplayOff() {
++            if (ai35gCloseOnSleep.value)
++                Ai35gRaise.closeAll(Lipstick.compositor)
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onAppActiveChanged() {
++            if (!Lipstick.compositor.appActive)
++                Lipstick.compositor.clearKeyboardFocus()
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onTopmostWindowChanged() {
++            var w = Lipstick.compositor.topmostWindow
++            Lipstick.compositor.topmostWindowId = (w && w.window) ? w.window.windowId : 0
++        }
++    }
  }
 diff --git a/src/applauncher/004-three-by-three.qml b/src/applauncher/004-three-by-three.qml
-index 5da4d26..5814963 100644
+index 5da4d26..d5caad1 100644
 --- a/src/applauncher/004-three-by-three.qml
 +++ b/src/applauncher/004-three-by-three.qml
 @@ -37,6 +37,9 @@ import QtQuick
@@ -234,7 +384,7 @@ index 5da4d26..5814963 100644
              }
  
              onPressed: {
-@@ -347,4 +350,18 @@ Item {
+@@ -347,4 +350,48 @@ Item {
              color: "#88000000"
          }
      }
@@ -252,9 +402,39 @@ index 5da4d26..5814963 100644
 +                Ai35gRaise.handleRequest(Lipstick.compositor, value)
 +        }
 +    }
++
++    ConfigurationValue {
++        id: ai35gCloseOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onDisplayOff() {
++            if (ai35gCloseOnSleep.value)
++                Ai35gRaise.closeAll(Lipstick.compositor)
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onAppActiveChanged() {
++            if (!Lipstick.compositor.appActive)
++                Lipstick.compositor.clearKeyboardFocus()
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onTopmostWindowChanged() {
++            var w = Lipstick.compositor.topmostWindow
++            Lipstick.compositor.topmostWindowId = (w && w.window) ? w.window.windowId : 0
++        }
++    }
  }
 diff --git a/src/applauncher/005-speed-dial.qml b/src/applauncher/005-speed-dial.qml
-index 8652837..cf3cb12 100644
+index 8652837..7b07ff9 100644
 --- a/src/applauncher/005-speed-dial.qml
 +++ b/src/applauncher/005-speed-dial.qml
 @@ -21,6 +21,9 @@ import QtQuick
@@ -285,7 +465,7 @@ index 8652837..cf3cb12 100644
          }
  
          layer.enabled: true
-@@ -309,4 +312,18 @@ Item {
+@@ -309,4 +312,48 @@ Item {
          launcherCenterColor = alb.centerColor(launcherModel.get(getAtOffset(pv.currentIndex)).filePath);
          launcherOuterColor = alb.outerColor(launcherModel.get(getAtOffset(pv.currentIndex)).filePath);
      }
@@ -305,13 +485,43 @@ index 8652837..cf3cb12 100644
 +                Ai35gRaise.handleRequest(Lipstick.compositor, value)
 +        }
 +    }
++
++    ConfigurationValue {
++        id: ai35gCloseOnSleep
++        key: "/org/asteroidos/settings/ai35g-close-apps-on-sleep"
++        defaultValue: false
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onDisplayOff() {
++            if (ai35gCloseOnSleep.value)
++                Ai35gRaise.closeAll(Lipstick.compositor)
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onAppActiveChanged() {
++            if (!Lipstick.compositor.appActive)
++                Lipstick.compositor.clearKeyboardFocus()
++        }
++    }
++
++    Connections {
++        target: Lipstick.compositor
++        function onTopmostWindowChanged() {
++            var w = Lipstick.compositor.topmostWindow
++            Lipstick.compositor.topmostWindowId = (w && w.window) ? w.window.windowId : 0
++        }
++    }
 +}
 diff --git a/src/applauncher/ai35g-raise.js b/src/applauncher/ai35g-raise.js
 new file mode 100644
-index 0000000..3580b9f
+index 0000000..57e7049
 --- /dev/null
 +++ b/src/applauncher/ai35g-raise.js
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,154 @@
 +// ai35g: raise an existing application window when its shortcut is tapped
 +// or when the single-instance helper requests activation via dconf.
 +.pragma library
@@ -447,4 +657,22 @@ index 0000000..3580b9f
 +    expandAliases(tokens);
 +    var w = findWrapper(comp, tokens);
 +    if (w) activate(comp, w);
++}
++
++function closeAll(comp) {
++    if (!comp) return;
++    try {
++        if (typeof comp.killAllWindows === "function") {
++            comp.killAllWindows();
++            return;
++        }
++    } catch (e) {}
++    try {
++        var list = allWrappers(comp);
++        for (var i = 0; i < list.length; i++) {
++            var w = list[i];
++            if (!w || !w.window) continue;
++            try { comp.closeClientForWindowId(w.window.windowId); } catch (e2) {}
++        }
++    } catch (e3) {}
 +}

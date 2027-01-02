@@ -138,6 +138,9 @@ do_install() {
 
     # Keep legacy android-tools-adbd masked (ai35g-usb-adb manages FunctionFS ADB)
     ln -sf /dev/null ${D}${sysconfdir}/systemd/system/android-tools-adbd.service
+
+    # ConnMan owns networking on AI35G; networkd wait-online only delays boot
+    ln -sf /dev/null ${D}${sysconfdir}/systemd/system/systemd-networkd-wait-online.service
 }
 
 FILES:${PN} = "${bindir}/* ${systemd_system_unitdir}/* ${sysconfdir}/* ${datadir}/applications/* ${datadir}/icons/hicolor/scalable/apps/* ${nonarch_base_libdir}/firmware/*"

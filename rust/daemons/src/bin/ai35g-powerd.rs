@@ -25,6 +25,8 @@ const CPUFREQ_MIN: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq
 const CPUFREQ_GOV: &str = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor";
 const CERES_DCONF_DIR: &str = "/home/ceres/.config/dconf";
 const CERES_DCONF_DB: &str = "/home/ceres/.config/dconf/user";
+const GPU_DEVFREQ: &str = "/sys/class/devfreq/60000000.gpu";
+static POWER_PROFILE: AtomicU8 = AtomicU8::new(0);
 
 // Display states reported by MCE display_status_ind
 const DISP_UNKNOWN: u8 = 0;
@@ -226,6 +228,7 @@ struct AodConfig {
     end_min: u32,
     auto_screen_off: bool,
     screen_timeout: u32,
+    power_profile: u8,
 }
 
 impl Default for AodConfig {
@@ -237,6 +240,7 @@ impl Default for AodConfig {
             end_min: 5 * 60,
             auto_screen_off: true,
             screen_timeout: 15,
+            power_profile: 0,
         }
     }
 }
@@ -286,6 +290,14 @@ fn read_aod_config_from_dconf() -> AodConfig {
                 "aod-schedule-end" => cfg.end_min = parse_hhmm(v, 5 * 60),
                 "auto-screen-off" => cfg.auto_screen_off = v.trim() == "true",
                 "screen-timeout" => cfg.screen_timeout = parse_timeout_secs(v, 15),
+                "ai35g-power-profile" => {
+                    let p = v.trim().trim_matches('\'').trim_matches('"');
+                    cfg.power_profile = match p {
+                        "performance" => 1,
+                        "battery" => 2,
+                        _ => 0,
+                    };
+                }
                 _ => {}
             }
         }
@@ -337,8 +349,8 @@ fn apply_mce_auto_screen_off(enable: bool, timeout_secs: u32) {
     }
 }
 
-fn spawn_aod_schedule_watcher() {
-    thread::spawn(|| {
+fn spawn_aod_schedule_watcher(disp_state: Arc<AtomicU8>) {
+    thread::spawn(move || {
         // Wait briefly at boot for MCE and dconf to settle
         thread::sleep(Duration::from_secs(3));
 
@@ -348,6 +360,7 @@ fn spawn_aod_schedule_watcher() {
         let mut cfg = read_aod_config_from_dconf();
         let mut last_applied_lpm: Option<bool> = None;
         let mut last_applied_blank: Option<(bool, u32)> = None;
+        let mut last_profile: Option<u8> = None;
 
         let inotify_fd = unsafe { inotify_init1(IN_CLOEXEC) };
         let mut watch_added = false;
@@ -376,7 +389,7 @@ fn spawn_aod_schedule_watcher() {
                 let new_cfg = read_aod_config_from_dconf();
                 if new_cfg != cfg {
                     eprintln!(
-                        "[ai35g-powerd] display config updated: aod={} sched={} {:02}:{:02}->{:02}:{:02} auto_off={} timeout={}s",
+                        "[ai35g-powerd] display config updated: aod={} sched={} {:02}:{:02}->{:02}:{:02} auto_off={} timeout={}s profile={}",
                         new_cfg.aod_enabled,
                         new_cfg.sched_enabled,
                         new_cfg.start_min / 60,
@@ -384,10 +397,28 @@ fn spawn_aod_schedule_watcher() {
                         new_cfg.end_min / 60,
                         new_cfg.end_min % 60,
                         new_cfg.auto_screen_off,
-                        new_cfg.screen_timeout
+                        new_cfg.screen_timeout,
+                        new_cfg.power_profile
                     );
                     cfg = new_cfg;
                 }
+            }
+
+            if last_profile != Some(cfg.power_profile) {
+                POWER_PROFILE.store(cfg.power_profile, Ordering::Relaxed);
+                let st = disp_state.load(Ordering::SeqCst);
+                let active = match st {
+                    DISP_ON | DISP_DIM => true,
+                    DISP_OFF => false,
+                    _ => {
+                        let br: u32 = read_trim(BACKLIGHT_BRIGHTNESS)
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(1);
+                        br > 25
+                    }
+                };
+                tune_power_profile(cfg.power_profile, active);
+                last_profile = Some(cfg.power_profile);
             }
 
             let (now_min, now_sec) = local_time_parts();
@@ -702,12 +733,33 @@ fn init_alsa_mixer() {
     eprintln!("[ai35g-powerd] ALSA VBC/SC2721 speaker (PA=304) & mic routes initialized via cset");
 }
 
-fn tune_power_profile(screen_on: bool) {
+fn tune_power_profile(profile: u8, screen_on: bool) {
     let allow_hotplug = Path::new("/etc/ai35g/enable-hotplug").exists();
     write_sysfs(CPUFREQ_GOV, "schedutil");
     write_sysfs(CPUFREQ_MIN, "768000");
+    let gpu_min = format!("{}/min_freq", GPU_DEVFREQ);
+    let gpu_max = format!("{}/max_freq", GPU_DEVFREQ);
     if screen_on {
-        write_sysfs(CPUFREQ_MAX, "1300000");
+        match profile {
+            1 => {
+                // Performance: keep big cores and GPU clocks high while awake.
+                write_sysfs(CPUFREQ_MIN, "900000");
+                write_sysfs(CPUFREQ_MAX, "1300000");
+                write_sysfs(&gpu_min, "600000000");
+                write_sysfs(&gpu_max, "680000000");
+            }
+            2 => {
+                // Battery saver: cap CPU and GPU while awake.
+                write_sysfs(CPUFREQ_MAX, "900000");
+                write_sysfs(&gpu_min, "256000000");
+                write_sysfs(&gpu_max, "256000000");
+            }
+            _ => {
+                write_sysfs(CPUFREQ_MAX, "1300000");
+                write_sysfs(&gpu_min, "256000000");
+                write_sysfs(&gpu_max, "680000000");
+            }
+        }
         if allow_hotplug {
             for cpu in 1..4 {
                 write_sysfs(&format!("/sys/devices/system/cpu/cpu{}/online", cpu), "1");
@@ -716,6 +768,8 @@ fn tune_power_profile(screen_on: bool) {
     } else {
         // Keep idle/AOD cores pinned at 768 MHz @ 0.90 V after AOD animation settles
         write_sysfs(CPUFREQ_MAX, "768000");
+        write_sysfs(&gpu_min, "256000000");
+        write_sysfs(&gpu_max, "256000000");
         if allow_hotplug {
             for cpu in 2..4 {
                 write_sysfs(&format!("/sys/devices/system/cpu/cpu{}/online", cpu), "0");
@@ -739,12 +793,13 @@ fn main() {
     let disp_state = Arc::new(AtomicU8::new(DISP_UNKNOWN));
     let disp_wait = Arc::new((Mutex::new(DISP_UNKNOWN), Condvar::new()));
     spawn_mce_display_monitor(Arc::clone(&disp_wait), Arc::clone(&disp_state));
-    spawn_aod_schedule_watcher();
+    spawn_aod_schedule_watcher(Arc::clone(&disp_state));
 
     let mut capped = false;
     let mut off_since: Option<Instant> = None;
+    let mut applied_profile: Option<u8> = None;
 
-    tune_power_profile(true);
+    tune_power_profile(POWER_PROFILE.load(Ordering::Relaxed), true);
 
     let (lock, cvar) = &*disp_wait;
     let mut guard = lock.lock().unwrap();
@@ -761,11 +816,13 @@ fn main() {
             }
         };
 
+        let profile = POWER_PROFILE.load(Ordering::Relaxed);
         if active {
             off_since = None;
-            if capped {
-                tune_power_profile(true);
+            if capped || applied_profile != Some(profile) {
+                tune_power_profile(profile, true);
                 capped = false;
+                applied_profile = Some(profile);
             }
             // Event-driven sleep: 0 wakeups until MCE display_status_ind changes
             guard = if st == DISP_UNKNOWN {
@@ -782,8 +839,9 @@ fn main() {
                 guard = cvar.wait_timeout(guard, grace - elapsed).unwrap().0;
             } else {
                 if !capped {
-                    tune_power_profile(false);
+                    tune_power_profile(profile, false);
                     capped = true;
+                    applied_profile = Some(profile);
                 }
                 // Event-driven sleep: 0 wakeups while screen is OFF/AOD
                 guard = if st == DISP_UNKNOWN {

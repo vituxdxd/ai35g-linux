@@ -1,0 +1,48 @@
+diff --git a/src/controls/qml/Application.qml b/src/controls/qml/Application.qml
+index 44acd73..2d1e10e 100644
+--- a/src/controls/qml/Application.qml
++++ b/src/controls/qml/Application.qml
+@@ -19,6 +19,7 @@
+ import QtQuick
+ import org.asteroid.controls
+ import org.asteroid.utils
++import Nemo.Configuration
+ 
+ /*!
+     \qmltype Application
+@@ -58,6 +59,12 @@ import org.asteroid.utils
+ Application_p {
+     anchors.fill: parent
+ 
++    ConfigurationValue {
++        id: ai35gAnimatedBackground
++        key: "/org/asteroidos/settings/ai35g-animated-background"
++        defaultValue: false
++    }
++
+     /*!
+         Outer color for the flat mesh.
+      */
+@@ -78,6 +85,7 @@ Application_p {
+         id: fm
+         anchors.fill: parent
+         anchors.bottomMargin: -DeviceSpecs.flatTireHeight
++        animated: ai35gAnimatedBackground.value
+     }
+ 
+     /*!
+diff --git a/src/controls/src/flatmesh.cpp b/src/controls/src/flatmesh.cpp
+index 3a55940..82dc313 100644
+--- a/src/controls/src/flatmesh.cpp
++++ b/src/controls/src/flatmesh.cpp
+@@ -48,7 +48,9 @@ FlatMesh::FlatMesh(QQuickItem *parent) : QQuickItem(parent),
+     connect(this, SIGNAL(visibleChanged()), this, SLOT(maybeEnableAnimation()));
+ 
+     setFlag(ItemHasContents);
+-    setAnimated(true);
++    // ai35g: default to a static wallpaper to avoid continuous GPU redraws;
++    // QML can still opt in with FlatMesh.animated = true.
++    setAnimated(false);
+ }
+ 
+ void FlatMesh::setCenterColor(QColor c)
