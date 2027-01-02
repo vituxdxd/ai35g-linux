@@ -1,0 +1,378 @@
+Upstream-Status: Pending
+
+diff --git c/src/CMakeLists.txt w/src/CMakeLists.txt
+index 4af8984..713c322 100644
+--- c/src/CMakeLists.txt
++++ w/src/CMakeLists.txt
+@@ -13,6 +13,7 @@ set(
+ 	SRC
+ 	main.cpp
+ 	sysinfo.cpp
++	sshsettings.cpp
+ 	taptowake.cpp
+ 	tilttowake.cpp
+ 	volumecontrol.cpp
+@@ -27,6 +28,7 @@ set(
+ set(
+ 	HEADERS
+ 	sysinfo.h
++	sshsettings.h
+ 	taptowake.h
+ 	tilttowake.h
+ 	volumecontrol.h
+@@ -63,6 +65,7 @@ asteroid_app_qml_module(asteroid-settings
+ 	qml/WiFiPage.qml
+ 	qml/LauncherPage.qml
+ 	qml/USBPage.qml
++	qml/SshPage.qml
+ 	qml/PowerPage.qml
+ 	qml/AboutPage.qml
+ )
+diff --git c/src/main.cpp w/src/main.cpp
+index 69f1fcc..1eea52a 100644
+--- c/src/main.cpp
++++ w/src/main.cpp
+@@ -27,6 +27,7 @@
+ #include "tilttowake.h"
+ #include "taptowake.h"
+ #include "sysinfo.h"
++#include "sshsettings.h"
+ #include "watchfacehelper.h"
+ #include "watchfacestoremodel.h"
+ 
+@@ -39,6 +40,7 @@ int main(int argc, char *argv[])
+     qmlRegisterType<VolumeControl>("org.asteroid.settings", 1, 0, "VolumeControl");
+     qmlRegisterType<TiltToWake>("org.asteroid.settings", 1, 0, "TiltToWake");
+     qmlRegisterType<TapToWake>("org.asteroid.settings", 1, 0, "TapToWake");
++    qmlRegisterType<SshSettings>("org.asteroid.settings", 1, 0, "SshSettings");
+     qmlRegisterType<SysInfo>("org.asteroid.settings", 1, 0, "SysInfo");
+     // Singletons: one store backend for the whole app. A creatable type would
+     // construct a full backend (watchers, network manager, directory scans)
+diff --git c/src/qml/SshPage.qml w/src/qml/SshPage.qml
+new file mode 100644
+index 0000000..5bcc44c
+--- /dev/null
++++ w/src/qml/SshPage.qml
+@@ -0,0 +1,145 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import QtQuick
++import org.asteroid.controls
++import org.asteroid.settings
++import org.asteroid.utils
++
++Item {
++    id: page
++    property int depth
++    property var pop
++    readonly property bool pt: Qt.locale().name.startsWith("pt")
++    property bool active: false
++    property bool password: false
++    property bool rootLogin: false
++    property int port: 22
++    readonly property bool loaded: ssh.settings.port !== undefined
++    readonly property bool needsHardening: Boolean(ssh.settings.empty || ssh.settings.root_password)
++    readonly property bool changed: loaded && (active !== ssh.settings.active || port !== ssh.settings.port
++        || password !== ssh.settings.password || rootLogin !== ssh.settings.root || needsHardening
++        || active !== ssh.settings.enabled)
++
++    SshSettings {
++        id: ssh
++        onSettingsChanged: {
++            if (settings.port !== undefined && !failed) {
++                page.active = settings.active
++                page.port = settings.port
++                page.password = settings.password
++                page.rootLogin = settings.root
++            }
++        }
++    }
++    Component.onCompleted: ssh.refresh()
++
++    PageHeader { id: header; text: "SSH" }
++
++    Flickable {
++        anchors { top: header.bottom; bottom: parent.bottom; left: parent.left; right: parent.right }
++        contentHeight: column.implicitHeight
++        contentWidth: width
++        clip: true
++        flickableDirection: Flickable.VerticalFlick
++        boundsBehavior: Flickable.StopAtBounds
++
++        Column {
++            id: column
++            width: parent.width
++            spacing: Dims.h(1)
++
++            Label {
++                width: parent.width - Dims.w(16)
++                anchors.horizontalCenter: parent.horizontalCenter
++                horizontalAlignment: Text.AlignHCenter
++                text: page.pt ? "IP local" : "Local IP"
++                color: "#BBFFFFFF"
++                font.pixelSize: Dims.l(4.2)
++            }
++            Label {
++                width: parent.width - Dims.w(12)
++                anchors.horizontalCenter: parent.horizontalCenter
++                horizontalAlignment: Text.AlignHCenter
++                text: ssh.address || (page.pt ? "Sem conexão" : "Offline")
++                font.pixelSize: Dims.l(6.5)
++                wrapMode: Text.WrapAnywhere
++            }
++            Label {
++                width: parent.width - Dims.w(12)
++                anchors.horizontalCenter: parent.horizontalCenter
++                horizontalAlignment: Text.AlignHCenter
++                color: "#D9FFFFFF"
++                font.pixelSize: Dims.l(4)
++                text: ssh.busy ? (page.pt ? "Aguarde…" : "Please wait…")
++                    : ssh.failed ? (page.pt ? "Falha ao configurar o SSH" : "Could not configure SSH")
++                    : ssh.settings.active ? (page.pt ? "Ativo na porta " : "Listening on port ") + ssh.settings.port
++                    : (page.pt ? "Desligado" : "Off")
++            }
++
++            ListItem {
++                visible: ssh.failed && !ssh.busy
++                title: page.pt ? "Tentar de novo" : "Retry"
++                iconName: "ios-refresh"
++                onClicked: ssh.refresh()
++            }
++            BatterySwitchRow {
++                width: parent.width
++                title: page.pt ? "Acesso SSH" : "SSH access"
++                checked: page.active
++                available: page.loaded && !ssh.busy
++                onToggleRequested: value => page.active = value
++            }
++            RowSeparator {}
++            BatteryChoiceRow {
++                width: parent.width
++                title: page.pt ? "Porta" : "Port"
++                description: page.pt ? "Toque para mudar" : "Tap to change"
++                enabled: page.loaded && !ssh.busy
++                valueArray: ["22", "2222", "8022", "22222"]
++                currentValue: String(page.port)
++                onValueChanged: value => page.port = Number(value)
++            }
++            RowSeparator {}
++            BatterySwitchRow {
++                width: parent.width
++                title: page.pt ? "Senha" : "Password"
++                description: page.pt ? "Permitir senha para usuários comuns" : "Allow passwords for regular accounts"
++                checked: page.password
++                available: page.loaded && !ssh.busy
++                onToggleRequested: value => page.password = value
++            }
++            RowSeparator {}
++            BatterySwitchRow {
++                width: parent.width
++                title: page.pt ? "Acesso root" : "Root access"
++                description: page.pt ? "Somente com chave" : "Key only"
++                checked: page.rootLogin
++                available: page.loaded && !ssh.busy
++                onToggleRequested: value => page.rootLogin = value
++            }
++            Label {
++                width: parent.width - Dims.w(16)
++                anchors.horizontalCenter: parent.horizontalCenter
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++                font.pixelSize: Dims.l(4)
++                color: "#CCFFFFFF"
++                text: ssh.settings.empty
++                    ? (page.pt ? "O SSH permite senhas vazias. Ao aplicar, o acesso exige uma chave ou uma senha definida."
++                               : "SSH allows empty passwords. Applying requires a key or a configured password.")
++                    : ssh.settings.root_password
++                    ? (page.pt ? "O root ainda aceita senha. Ao aplicar, o acesso root passa a exigir chave."
++                               : "Root still allows passwords. Applying switches root access to keys only.")
++                    : (page.pt ? "Use uma chave ou uma senha definida no relógio."
++                               : "Use a key or a password set on the watch.")
++            }
++            ListItem {
++                title: page.pt ? "Aplicar" : "Apply"
++                enabled: page.changed && !ssh.busy
++                opacity: enabled ? 1 : 0.45
++                iconName: "ios-checkmark-circle-outline"
++                onClicked: ssh.apply(page.active, page.port, page.password, page.rootLogin)
++            }
++            Item { width: parent.width; height: Dims.h(8) }
++        }
++    }
++}
+diff --git c/src/qml/main.qml w/src/qml/main.qml
+index fa3f562..949a706 100644
+--- c/src/qml/main.qml
++++ w/src/qml/main.qml
+@@ -55,6 +55,7 @@ Application {
+     Component { id: wallpaperLayer;             WallpaperPage  { } }
+     Component { id: watchfaceLayer;             WatchfacePage  { } }
+     Component { id: launcherLayer;              LauncherPage   { } }
++    Component { id: sshLayer;                   SshPage        { } }
+     Component { id: usbLayer;                   USBPage        { } }
+     Component { id: powerLayer;                 PowerPage      { } }
+     Component { id: aboutLayer;                 AboutPage      { } }
+@@ -174,6 +175,11 @@ Application {
+                     onClicked: layerStack.push(wifiLayer)
+                     visible: DeviceSpecs.hasWlan
+                 }
++                ListItem {
++                    title: "SSH"
++                    iconName: "ios-key-outline"
++                    onClicked: layerStack.push(sshLayer)
++                }
+                 ListItem {
+                     //% "USB"
+                     title: qsTrId("id-usb-page")
+diff --git c/src/sshsettings.cpp w/src/sshsettings.cpp
+new file mode 100644
+index 0000000..4334b07
+--- /dev/null
++++ w/src/sshsettings.cpp
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "sshsettings.h"
++
++#include <QCoreApplication>
++#include <QJsonDocument>
++#include <QNetworkInterface>
++#include <QTimer>
++
++SshSettings::SshSettings(QObject *parent) : QObject(parent)
++{
++    auto *timer = new QTimer(this);
++    connect(timer, &QTimer::timeout, this, &SshSettings::updateAddress);
++    timer->start(3000);
++    updateAddress();
++}
++
++SshSettings::~SshSettings()
++{
++    if (m_process && m_process->state() != QProcess::NotRunning) {
++        m_process->disconnect(this);
++        m_process->setParent(QCoreApplication::instance());
++        connect(m_process, &QProcess::finished, m_process, &QObject::deleteLater);
++        connect(m_process, &QProcess::errorOccurred, m_process, [proc = m_process](QProcess::ProcessError error) {
++            if (error == QProcess::FailedToStart)
++                proc->deleteLater();
++        });
++        m_process = nullptr;
++    }
++}
++
++void SshSettings::updateAddress()
++{
++    QString address;
++    int priority = -1;
++    for (const auto &iface : QNetworkInterface::allInterfaces()) {
++        const auto flags = iface.flags();
++        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
++            || flags.testFlag(QNetworkInterface::IsLoopBack))
++            continue;
++        for (const auto &entry : iface.addressEntries()) {
++            const auto ip = entry.ip();
++            if (ip.isNull() || ip.isLoopback() || ip.isLinkLocal())
++                continue;
++            const int rank = (iface.name() == "wlan0" ? 2 : 0)
++                             + (ip.protocol() == QAbstractSocket::IPv4Protocol ? 1 : 0);
++            if (rank > priority) {
++                priority = rank;
++                address = ip.toString();
++            }
++        }
++    }
++    if (address != m_address) {
++        m_address = address;
++        emit addressChanged();
++    }
++}
++
++void SshSettings::invoke(const QString &action, const QByteArray &data)
++{
++    if (busy())
++        return;
++    auto *proc = new QProcess(this);
++    m_process = proc;
++    connect(proc, &QProcess::stateChanged, this, &SshSettings::busyChanged);
++    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
++        if (error == QProcess::FailedToStart) {
++            if (m_process == proc)
++                m_process = nullptr;
++            m_failed = true;
++            emit busyChanged();
++            emit settingsChanged();
++            proc->deleteLater();
++        }
++    });
++    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus exit) {
++        const auto reply = QJsonDocument::fromJson(proc->readAllStandardOutput()).toVariant().toMap();
++        if (m_process == proc)
++            m_process = nullptr;
++        m_failed = exit != QProcess::NormalExit || code != 0 || !reply.contains("active");
++        if (!m_failed)
++            m_settings = reply;
++        emit busyChanged();
++        emit settingsChanged();
++        proc->deleteLater();
++    });
++    proc->start("/usr/bin/sudo", {"-n", "/usr/libexec/ai35g-ssh", action});
++    if (proc->state() != QProcess::NotRunning) {
++        proc->write(data);
++        proc->closeWriteChannel();
++    }
++}
++
++void SshSettings::refresh()
++{
++    updateAddress();
++    invoke("status");
++}
++
++void SshSettings::apply(bool active, int port, bool password, bool root)
++{
++    const QVariantMap values{{"active", active}, {"port", port}, {"password", password}, {"root", root}};
++    invoke("apply", QJsonDocument::fromVariant(values).toJson(QJsonDocument::Compact));
++}
+diff --git c/src/sshsettings.h w/src/sshsettings.h
+new file mode 100644
+index 0000000..2c7222c
+--- /dev/null
++++ w/src/sshsettings.h
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <QObject>
++#include <QProcess>
++#include <QVariantMap>
++
++class SshSettings : public QObject
++{
++    Q_OBJECT
++    Q_PROPERTY(QString address READ address NOTIFY addressChanged)
++    Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
++    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
++    Q_PROPERTY(bool failed READ failed NOTIFY settingsChanged)
++
++public:
++    explicit SshSettings(QObject *parent = nullptr);
++    ~SshSettings() override;
++    QString address() const { return m_address; }
++    QVariantMap settings() const { return m_settings; }
++    bool busy() const { return m_process && m_process->state() != QProcess::NotRunning; }
++    bool failed() const { return m_failed; }
++    Q_INVOKABLE void refresh();
++    Q_INVOKABLE void apply(bool active, int port, bool password, bool root);
++
++signals:
++    void addressChanged();
++    void settingsChanged();
++    void busyChanged();
++
++private:
++    void invoke(const QString &action, const QByteArray &data = {});
++    void updateAddress();
++    QProcess *m_process = nullptr;
++    QString m_address;
++    QVariantMap m_settings;
++    bool m_failed = false;
++};

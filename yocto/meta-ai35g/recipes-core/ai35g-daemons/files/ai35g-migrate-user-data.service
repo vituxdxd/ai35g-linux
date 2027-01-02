@@ -1,0 +1,15 @@
+[Unit]
+Description=Migrate AI35G user data from previous rootfs after an update
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target basic.target systemd-logind.service connman.service bluetooth.service sshd.socket user@1000.service mce.service timed.service ai35g-localed.service ai35g-updaterd.service musegadget.service
+ConditionPathExists=/mnt/sdcard/media/0/asteroidos-prev.ext4
+ConditionPathExists=!/var/lib/ai35g-migrated
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ai35g-migrate-user-data.py
+
+[Install]
+WantedBy=sysinit.target

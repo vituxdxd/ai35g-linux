@@ -20,14 +20,15 @@ Os firmwares proprietários (`wcnmodem.bin`, `gpsgl.bin`, `gpsbd.bin` e `pm_sys`
 - `ai35g-updates`: interface em Rust (`eframe`/`egui`, 412x502) que abre como app **Atualizações** no menu. Mostra versão instalada, canal, notas, tamanho do download, progresso e o aviso de espaço.
 - `ai35g-updater`: CLI para diagnóstico e uso por ADB (`status`, `check`, `install`, `cleanup`, `reboot` e `verify`).
 - `ai35g-localed`: daemon Rust que grava o idioma escolhido em `/etc/locale.conf` e em `/home/.system/var/lib/environment/1000/locale.conf`, mantendo a tradução depois de reiniciar.
-- `ai35g-boot-ok.service`: confirma o boot novo depois de chegar ao `graphical.target`, cria `/mnt/sdcard/adb_ok` e remove a flag de teste. Se o boot travar antes disso, o watchdog de 120 s do initramfs grava `boot-recovery` na partição `misc` e reinicia para o TWRP.
+- `ai35g-boot-ok.service`: confirma o boot novo depois que o sistema chega ao `multi-user.target` e o compositor Wayland (`asteroid-launcher`) permanece ativo, cria `/mnt/sdcard/adb_ok` e remove a flag de teste. Se o boot travar antes disso, o watchdog de 120 s do initramfs grava `boot-recovery` na partição `misc` e reinicia para o TWRP.
+- `ai35g-migrate-user-data.service`: roda no início do primeiro boot da imagem nova, monta `asteroidos-prev.ext4` em somente leitura e traz para o sistema atualizado os dados do usuário (`/home/ceres`, redes Wi-Fi, Bluetooth, idioma, fuso, chaves/configurações SSH, senhas, estado do Muse e canal do atualizador) sem alterar o backup de rollback.
 
 ## Verificação de segurança
 
 1. O daemon baixa `manifest.json` e `manifest.json.sig` da URL base configurada.
 2. Confere a assinatura Ed25519 com a chave pública em `/etc/ai35g-updater/release.pub` (hex da chave pública crua de 32 bytes). A mensagem assinada é `ai35g-release-manifest-v1\n` seguida dos bytes exatos do `manifest.json`.
-3. Só depois de validar a assinatura lê o JSON. O manifesto precisa ter `device = ai35g`, o mesmo `channel` configurado, versão válida e URLs HTTPS (ou HTTP apenas se `allow_insecure_http` estiver ligado em configuração de teste).
-4. Baixa os artefatos apenas para `/mnt/sdcard/media/0/update/` e confere tamanho e SHA-256 do arquivo compactado.
+3. Só depois de validar a assinatura lê o JSON. O manifesto precisa ter `device = ai35g`, o mesmo `channel` configurado, versão válida, um artefato por tipo e URLs HTTPS (ou HTTP apenas se `allow_insecure_http` estiver ligado em configuração de teste).
+4. Baixa os artefatos apenas para `/mnt/sdcard/media/0/.ai35g-updater/downloads/` e confere tamanho e SHA-256 do arquivo compactado.
 5. Descompacta com a `libzstd` do sistema. Quando o manifesto traz `raw_size_bytes` e `raw_sha256`, confere também a imagem descompactada. A imagem rootfs ainda precisa ter o magic ext4 válido.
 6. A imagem nova do rootfs é criada como arquivo esparso (`asteroidos-new.ext4`), o que ocupa só os blocos realmente usados.
 
@@ -35,14 +36,14 @@ A chave privada de assinatura fica fora do repositório, guardada na máquina do
 
 ## Instalação e rollback
 
-1. O daemon verifica bateria (mínimo 15%, ou carregando) e espaço livre antes de baixar.
-2. Se faltar espaço, o app mostra "Liberar espaço". A limpeza só acontece com dois toques de confirmação e apaga apenas os backups antigos conhecidos (`asteroidos-work.ext4`, `asteroidos-prev.ext4`) e restos de downloads em `update/`.
-3. O rootfs atual é renomeado para `asteroidos-prev.ext4` e o novo assume `asteroidos.ext4`. O boot atual é copiado para `ai35g-boot-prev.img` antes de gravar a partição `boot` (`/dev/mmcblk0p32`), e a gravação é lida de volta para conferir o SHA-256.
-4. Antes de pedir reinício, o daemon cria `/mnt/sdcard/.ai35g-test-boot` e apaga `/mnt/sdcard/adb_ok`. No próximo boot o initramfs arma o `/wd 120 /sdcard/adb_ok`.
-5. Quando o sistema novo chega ao `graphical.target`, o `ai35g-boot-ok.service` cria `/mnt/sdcard/adb_ok` e remove a flag. O watchdog é desarmado.
-6. Se o boot novo não chegar ao graphical target em 120 s, o watchdog manda o relógio para o TWRP. Lá dá para devolver `asteroidos-prev.ext4` para `asteroidos.ext4` e regravar `ai35g-boot-prev.img` em `boot` antes de reiniciar.
+1. O daemon confere o espaço livre e a bateria antes do download. Antes de instalar, verifica de novo se há pelo menos 15% de carga ou se o relógio está carregando.
+2. O app pede dois toques para liberar espaço. O comando `ai35g-updater cleanup` executa a limpeza direto. Os dois removem os backups antigos conhecidos e os downloads do atualizador. Enquanto há uma instalação pendente, o daemon bloqueia a limpeza e novas instalações.
+3. O daemon guarda o estado da instalação em `pending.json` e arma o watchdog antes de trocar as imagens. Para o rootfs, cria um link para a imagem atual em `asteroidos-prev.ext4` e substitui `asteroidos.ext4` de uma vez.
+4. Para atualizar o boot, salva uma cópia da partição em `ai35g-boot-prev.img`. Se a partição já tiver o mesmo SHA-256 da imagem nova, pula a gravação; caso contrário, grava `/dev/mmcblk0p32` e confere o SHA-256 da leitura. Se a gravação falhar, tenta restaurar a cópia. Uma queda de energia durante a gravação pode exigir recuperação pelo TWRP.
+5. No próximo boot, o initramfs encontra `/mnt/sdcard/.ai35g-test-boot` e inicia o watchdog de 120 segundos. No começo da inicialização, `ai35g-migrate-user-data` copia os dados do usuário a partir de `asteroidos-prev.ext4` montado em somente leitura. Depois que o `multi-user.target` e o compositor Wayland estabilizam, o serviço `ai35g-boot-ok` confere a imagem instalada, registra a versão, cria `/mnt/sdcard/adb_ok` e remove a flag de teste.
+6. Se o watchdog expirar, o relógio reinicia no TWRP. Restaure os componentes que foram trocados. Para o rootfs, devolva `asteroidos-prev.ext4` a `asteroidos.ext4`. Para o boot, grave `ai35g-boot-prev.img` em `boot`. Depois de conferir a restauração, retire `pending.json` e a flag de teste antes de reiniciar.
 
-O estado da versão instalada fica em `/mnt/sdcard/media/0/.ai35g-updater/state.json` (sobrevive à troca do rootfs). O app usa esse arquivo, e `/etc/ai35g-version` como fallback.
+O diretório `/mnt/sdcard/media/0/.ai35g-updater/` guarda o estado entre reinicializações. O arquivo `state.json` registra a última versão confirmada. Se ele estiver ausente, o daemon lê `/etc/ai35g-version`.
 
 ## Configuração
 

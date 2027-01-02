@@ -7,7 +7,7 @@ fn request(cmd: &str) -> Result<Status, String> {
     let mut stream = UnixStream::connect(SOCKET_PATH).map_err(|e| format!("conectar {}: {}", SOCKET_PATH, e))?;
     stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
-    let line = format!("{{\"cmd\":\"{}\"}}\n", cmd);
+    let line = serde_json::to_string(&Request { cmd: cmd.into() }).map_err(|e| e.to_string())? + "\n";
     stream.write_all(line.as_bytes()).map_err(|e| format!("enviar comando: {}", e))?;
     stream.flush().ok();
     let mut reader = BufReader::new(stream);
@@ -66,7 +66,7 @@ fn main() {
     let cmd = args.get(0).cloned().unwrap_or_else(|| "status".into());
     if cmd == "verify" {
         if args.len() < 4 {
-            eprintln!("uso: ai35g-updater verify <manifest> <assinatura> <pubkey.pem|hex>");
+            eprintln!("uso: ai35g-updater verify <manifest> <assinatura> <arquivo-chave-hex|hex>");
             std::process::exit(2);
         }
         match verify_files(&args[1], &args[2], &args[3]) {
@@ -84,8 +84,8 @@ fn main() {
         let mut last_progress = 999u32;
         let mut last_state = String::new();
         loop {
-            if json { break; }
-            if st.progress != last_progress || st.state != last_state {
+
+            if !json && (st.progress != last_progress || st.state != last_state) {
                 eprintln!("[{}] {}%", st.state, st.progress);
                 last_progress = st.progress;
                 last_state = st.state.clone();
@@ -94,7 +94,7 @@ fn main() {
             std::thread::sleep(Duration::from_millis(400));
             match request("status") {
                 Ok(s) => st = s,
-                Err(e) => { eprintln!("ai35g-updater: {}", e); break; }
+                Err(e) => { eprintln!("ai35g-updater: {}", e); std::process::exit(2); }
             }
         }
     }

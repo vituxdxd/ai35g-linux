@@ -12,7 +12,7 @@ Install `adb`, `zstd`, and `sha256sum` on your computer. The three expected inst
 - `asteroidos.ext4.zst`
 - `SHA256SUMS`
 
-Download all three files from [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (`v2026.12.30-k7.4-v138`). If you prefer to build from source, use `patches/` and [yocto/README.md](../../yocto/README.md), then pack the boot image with `scripts/pack_k74.py`.
+Download all three files from [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (`v2027.01.02-k7.4-v138`). If you prefer to build from source, use `patches/` and [yocto/README.md](../../yocto/README.md), then pack the boot image with `scripts/pack_k74.py`.
 
 Do not follow this guide on a different watch model or board revision without verifying `/sys/class/block/mmcblk0p*/uevent` first.
 

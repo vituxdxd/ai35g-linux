@@ -5,6 +5,8 @@ SRC_URI += " \
     file://0003-launcher-double-tap-clock-sleep.patch \
     file://0004-launcher-android-recents-switcher.patch \
     file://0005-ai35g-raise-existing-window-on-shortcut.patch \
+    file://0006-ai35g-fix-gesture-return-and-shortcuts.patch \
+    file://0007-ai35g-native-recents-and-gesture-lifecycle.patch \
     file://000-flatmesh.qml \
     file://10-libinput-only.conf \
     file://20-wants-booster.conf \

@@ -1,0 +1,197 @@
+Upstream-Status: Pending
+
+diff --git a/src/applauncher/000-default-horizontal.qml b/src/applauncher/000-default-horizontal.qml
+index 54b7b31..1c121df 100644
+--- a/src/applauncher/000-default-horizontal.qml
++++ b/src/applauncher/000-default-horizontal.qml
+@@ -138,7 +138,10 @@ Item {
+                     topMargin: parent.height * 0.024
+                     horizontalCenter: parent.horizontalCenter
+                 }
+-                width: parent.width * 0.5
++                width: parent.width * 0.46
++                fontSizeMode: Text.HorizontalFit
++                minimumPixelSize: 12
++                elide: Text.ElideRight
+                 horizontalAlignment: Text.AlignHCenter
+                 color: launcherItem.pressed | fakePressed ? "#333" : "#666"
+                 font {
+diff --git a/src/applauncher/ai35g-raise.js b/src/applauncher/ai35g-raise.js
+index 57e7049..e3e3342 100644
+--- a/src/applauncher/ai35g-raise.js
++++ b/src/applauncher/ai35g-raise.js
+@@ -4,7 +4,7 @@
+ 
+ function norm(s) {
+     var t = String(s || "").toLowerCase();
+-    t = t.replace(/\.so$/, "");
++    t = t.replace(/\.(so|desktop)$/, "");
+     t = t.replace(/^asteroid-/, "");
+     return t.replace(/[^a-z0-9]/g, "");
+ }
+@@ -15,6 +15,14 @@ function pushToken(arr, tok) {
+ 
+ function expandAliases(arr) {
+     var map = {
++        monitor: ["gerenciadordetarefas", "ai35gtop"],
++        ai35gtop: ["monitor", "gerenciadordetarefas"],
++        mpv: ["mpvmediaplayer", "ai35gmedia"],
++        ai35gmedia: ["mpv", "mpvmediaplayer"],
++        updates: ["atualizaes", "ai35gupdates"],
++        ai35gupdates: ["updates", "atualizaes"],
++        muse: ["musewatch"],
++        musewatch: ["muse"],
+         hrm: ["heartrate", "hrt"],
+         heartrate: ["hrm"],
+         calendar: ["agenda"],
+@@ -91,7 +99,7 @@ function findWrapper(comp, tokens) {
+         for (var j = 0; j < tokens.length; j++) {
+             var t = tokens[j];
+             if (t.length < 2) continue;
+-            if (wt === t || wt.indexOf(t) >= 0 || t.indexOf(wt) >= 0) return w;
++            if (wt === t) return w;
+         }
+     }
+     return null;
+diff --git a/src/qml/MainScreen.qml b/src/qml/MainScreen.qml
+index 0a2fad7..02b3389 100644
+--- a/src/qml/MainScreen.qml
++++ b/src/qml/MainScreen.qml
+@@ -105,8 +105,12 @@ Item {
+      */
+     property alias nightstand: nightstandMode.active
+ 
+-    onAboutToCloseChanged: grid.moveTo(0, 0)
+-    onAboutToMinimizeChanged: grid.moveTo(0, 1)
++    onAboutToCloseChanged: if (aboutToClose) grid.moveTo(0, 0)
++    onAboutToMinimizeChanged: {
++        // The launcher keeps its selected card. The quick panel returns to the clock.
++        if (aboutToMinimize && grid.currentVerticalPos !== 1)
++            grid.moveTo(0, 0)
++    }
+ 
+     Component.onCompleted: {
+         Desktop.desktop = desktop
+diff --git a/src/qml/compositor/compositor.qml b/src/qml/compositor/compositor.qml
+index 7b2e544..8da0fff 100644
+--- a/src/qml/compositor/compositor.qml
++++ b/src/qml/compositor/compositor.qml
+@@ -93,11 +93,11 @@ Item {
+         z: 2
+ 
+         opacity: recentsOverlay.open ? 1.0 : Math.max(0.0, (width - 2 * gestureArea.value) / width)
+-        x: (!recentsOverlay.open && gestureArea.active && gestureArea.horizontal) ? gestureArea.value : 0
++        x: (!recentsOverlay.open && gestureArea.sliding && gestureArea.horizontal) ? gestureArea.value : 0
+         y: recentsOverlay.open ? 0
+            : (bottomSwipeArea.dragging && comp && comp.appActive
+               ? -Math.min(72, bottomSwipeArea.dragDy * 0.34)
+-              : (gestureArea.active && !gestureArea.horizontal ? gestureArea.value : 0))
++              : (gestureArea.sliding && !gestureArea.horizontal ? gestureArea.value : 0))
+         scale: (!recentsOverlay.open && bottomSwipeArea.dragging && comp && comp.appActive)
+                ? (1.0 - Math.min(0.14, bottomSwipeArea.dragDy / 520.0))
+                : 1.0
+@@ -144,9 +144,12 @@ Item {
+         acceptsRight: comp != null && comp.topmostWindow != null && !comp.topmostWindowRequestsGesturesDisabled
+ 
+         property real swipeThreshold: 0.15
++        property bool sliding: active || swipeAnimation.running || cancelAnimation.running
+ 
+         onGestureStarted: (gesture) => {
+             swipeAnimation.stop()
++            cancelAnimation.stop()
++            finishTransition()
+             if (gesture == "down") {
+                 Desktop.desktop.aboutToClose = true
+             } else if (gesture == "right") {
+@@ -163,9 +166,12 @@ Item {
+                 } else {
+                     cancelAnimation.start()
+                 }
+-            } else if (comp.homeActive) {
++            } else {
+                 cancelAnimation.start()
+             }
++        }
++
++        function finishTransition() {
+             Desktop.desktop.aboutToClose = false
+             Desktop.desktop.aboutToMinimize = false
+         }
+@@ -177,6 +183,7 @@ Item {
+             to: 0
+             duration: 200
+             easing.type: Easing.OutQuint
++            onFinished: gestureArea.finishTransition()
+         }
+ 
+         SequentialAnimation {
+@@ -193,8 +200,9 @@ Item {
+ 
+             ScriptAction {
+                 script: {
+-                    gestureArea.value = 0
+                     comp.setCurrentWindow(null)
++                    gestureArea.value = 0
++                    gestureArea.finishTransition()
+                 }
+             }
+         }
+@@ -268,7 +276,7 @@ Item {
+         z: 8
+         anchors.fill: parent
+         property bool open: false
+-        property bool showingPreviews: open || opacity > 0.01
++        property bool showingPreviews: open
+         property Item previousWindow: null
+         readonly property bool isPt: (typeof localeManager !== "undefined" ? localeManager.changesObserver.length : 0) >= 0
+                                      && Qt.locale().name.indexOf("pt") === 0
+@@ -278,6 +286,7 @@ Item {
+         focus: open
+ 
+         Behavior on opacity {
++            enabled: !recentsOverlay.open
+             NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
+         }
+ 
+@@ -800,6 +809,8 @@ Item {
+         function activateFromRecents(winId) {
+             var w = wrapperForId(winId)
+             if (!w) return
++            recentsOverlay.open = false
++            recentsOverlay.previousWindow = null
+             promoteInRecents(winId)
+             gestureArea.value = 0
+             w.x = 0
+@@ -811,7 +822,6 @@ Item {
+         function killWindowById(winId) {
+             var winObj = comp.windowForId(winId)
+             var w = wrapperForId(winId)
+-            removeFromRecents(winId)
+             if (comp.topmostWindow === w)
+                 setCurrentWindow(null)
+             if (comp.topmostApplicationWindow === w)
+@@ -821,8 +831,6 @@ Item {
+                 if (winObj.processId > 0)
+                     winObj.terminateProcess(1500)
+             }
+-            if (recentsOverlay.open && recentModel.count === 0)
+-                recentsOverlay.closeToHome()
+         }
+ 
+         function killAllWindows() {
+@@ -846,7 +854,15 @@ Item {
+         }
+ 
+         function setCurrentWindow(w, skipAnimation) {
++            if (w && w !== topmostWindow) {
++                swipeAnimation.stop()
++                cancelAnimation.stop()
++                gestureArea.value = 0
++                gestureArea.finishTransition()
++            }
+             topmostWindow = w; // null => the home screen is shown
++            topmostWindowId = w && w.window ? w.window.windowId : 0
++            if (!w) clearKeyboardFocus()
+ 
+             if (topmostWindow != null) {
+                 topmostApplicationWindow = topmostWindow

@@ -1,0 +1,1 @@
+ceres ALL=(root) NOPASSWD: /usr/libexec/ai35g-ssh status, /usr/libexec/ai35g-ssh apply

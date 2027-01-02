@@ -1,14 +1,17 @@
 [Desktop Entry]
 Type=Application
+Version=1.0
 Name=Monitor
-Name[pt_BR]=Gerenciador de tarefas
-Comment=Task manager and system monitor
-Comment[pt_BR]=Gerenciador de tarefas e monitor do sistema
-Exec=env PAN_MESA_DEBUG=noafbc ai35g-top
-Icon=ai35g-top
+Name[pt_BR]=Monitor
+Name[pt]=Monitor
+GenericName=Task Manager
+GenericName[pt_BR]=Gerenciador de tarefas
+Comment=View and manage running processes
+Comment[pt_BR]=Veja e gerencie os processos em execução
+Icon=ios-stats-outline
+Exec=/usr/bin/ai35g-top
 Terminal=false
-Categories=Applications;System;
-Keywords=task;process;system;htop;memory;cpu;
+Categories=System;Monitor;
+Keywords=system;process;task;monitor;htop;
 X-Asteroid-Center-Color=#29A600
 X-Asteroid-Outer-Color=#080C00
-StartupNotify=false

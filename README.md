@@ -37,7 +37,11 @@ O kernel rodando hoje no relógio é o `v138 #15`, construído com os 30 patches
 - O MPV Media Player virou o app Rust `ai35g-media`, com lista de músicas e vídeos do armazenamento e reprodução pelo `mpv` em tela cheia ou só áudio.
 - O HTOP virou o app Rust `ai35g-top` (Monitor), com processos, CPU, memória, temperatura e bateria, e opção de encerrar processos do usuário.
 - A bússola mostra a direção normalmente com `needs_calibration = 1` no `primaryuse.conf` do sensorfw.
-- O canal de atualizações assinado por Ed25519 está implementado em Rust (`ai35g-updaterd`, `ai35g-updates` e `ai35g-updater`). O passo a passo de publicação e recuperação está em [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md).
+- O canal de atualizações assinado por Ed25519 está implementado em Rust (`ai35g-updaterd`, `ai35g-updates` e `ai35g-updater`), agora com migração automática de dados do usuário no primeiro boot (`ai35g-migrate-user-data.service`) e confirmação pós-boot antes de liberar o rollback. O passo a passo está em [docs/UPDATE-CHANNEL.md](docs/UPDATE-CHANNEL.md).
+- Nova página Configurações > SSH mostrando o IP local do relógio, controle para ligar/desligar o serviço, escolha de porta (`22`, `2222`, `8022`, `22222`), autenticação por senha e acesso root somente por chave, bloqueando senhas vazias ao aplicar.
+- Tela Apps abertos (Recentes) redesenhada no estilo do AsteroidOS, com card ativo centralizado, título fixo sem sobreposição, "Fechar tudo" encerrando todos os apps e transição de retorno sem piscada preta.
+- Ordem de desligamento ajustada (`ai35g-shutdown-guard.service` e `user@1000.service.d`) para que Energia > Reiniciar conclua sem travar no Bluetooth ou no MCE.
+- ZapFast (`v0.23.0-ai35g.1`) e Muse Watch (com ícone do mascote no lançador) agora já vêm incluídos na imagem de release pronta para uso, sem dados pessoais nem credenciais.
  - O fundo animado `FlatMesh` redesenhava a tela umas 11 vezes por segundo no launcher e em todo app Qt, o que gerava uso contínuo de GPU e travamentos visuais. Agora ele inicia parado e pode ser ligado em Configurações > Bateria. Com o fundo parado, launcher e apps deixaram de gerar IRQs de GPU em repouso.
  - Nova página Configurações > Bateria, com o título "Economia de bateria": reúne as opções que mais consomem e explica em uma linha o que cada uma faz. Dá para controlar Wi-Fi, Bluetooth, tela sempre ativa (AOD), apagar tela automático com tempo de 15 s a 5 min, brilho, toque e inclinação para acordar (quando disponível), fundo animado, vibração ao tocar, fechar apps ao apagar e perfil de energia (Padrão, Turbo e Eco, aplicado pelo `ai35g-powerd`). Os valores padrão continuam sendo os do uso normal do sistema; quem quiser mais autonomia desliga o que não usa. O modem celular já fica desligado por padrão. O menu em PT-BR também trocou o rótulo cortado "Modo criado-mudo" por "Modo noturno" e traduziu "Quick Panel" para "Painel rápido".
  - `ai35g-top` e `ai35g-updates` param de consultar dados e redesenhar quando a janela sai do primeiro plano. Eles perguntam ao compositor por D-Bus qual processo está na frente e retomam a atualização assim que o app é reaberto.
@@ -55,17 +59,14 @@ Nem tudo está fechado. Se você for instalar agora, conte com os pontos abaixo:
 - Sensor cardíaco/PPG e sensor de brilho automático: não responderam no I2C mesmo com `vddsim2` ligado, e a imagem de fábrica marca `jx.heartrate=false`. O app de batimentos saiu do menu; o sensor de luz continua indisponível.
 - Reset USB bruto pelo host (`USBDEVFS_RESET`) pode deixar o ADB offline até reiniciar o relógio.
 - O `mpv` em 1080p perde frames (`21/60` no teste) por causa da cópia CPU para GPU no Mali-T820. Até 720p roda sem drops.
-- Testar a troca real de rootfs e boot do canal de atualizações com uma release nova assinada. O download, a conferência de assinatura e hashes e a rejeição de imagem inválida já foram testados no relógio.
 
-## Próximos projetos em Rust
+## Projetos em Rust para o relógio
 
-A ideia é manter os apps nativos leves para 1,78 GiB de RAM e tela de 412x502. Três frentes estão planejadas em Rust:
+A ideia é manter os apps nativos leves para 1,78 GiB de RAM e tela de 412x502:
 
-1. Navegador nativo em Rust: cheguei a testar um build antigo com Servo (ficou ruim e apaguei) e descartei compilar o Chromium com Ozone Wayland porque o peso não compensa numa tela de pulso. O plano agora é escrever ou adaptar um navegador enxuto em Rust integrado ao menu do AsteroidOS, usando o pipeline V4L2/Wayland quando houver vídeo.
-2. Fork do ZapFast em Rust: adaptar o ZapFast para a tela retangular do relógio, com navegação por toque e coroa rotativa, consumo baixo em segundo plano e empacotamento direto na camada `meta-ai35g`.
-3. Muse AI gadget em Rust: um cliente/gadget nativo em Rust voltado ao uso no pulso, aproveitando o microfone VBC/SC2721 e o alto-falante já funcionais no ALSA.
-
-Nenhum desses três está pronto neste repositório ainda. Conforme saírem protótipos testados no hardware, vão entrar aqui ou em repositórios ligados a este.
+1. ZapFast (`vituxdxd/zapfast`, `v0.23.0-ai35g.1`): já pronto e incluído na imagem de release, adaptado para a tela retangular, com teclado próprio e barra inferior.
+2. Muse Watch: daemon + UI em Rust (`eframe 0.38`) integrados à imagem de release com 17 comandos locais e ícone do mascote no lançador.
+3. Navegador nativo em Rust (pendente): cheguei a testar um build antigo com Servo (ficou ruim e apaguei) e descartei compilar o Chromium com Ozone Wayland porque o peso não compensa numa tela de pulso. A ideia segue sendo um navegador enxuto integrado ao menu do AsteroidOS.
 
 ## Documentação
 
@@ -93,18 +94,18 @@ No primeiro boot, o serviço `ai35g-extract-fw.service` executa `scripts/ai35g-e
 
 O único binário pequeno de rádio no repositório é `ai35g_wcn_cali.bin` (3.920 bytes), uma tabela genérica de calibração de RF sem endereço MAC nem número de série.
 
-## Imagens de release (`v2026.12.30-k7.4-v138`)
+## Imagens de release (`v2027.01.02-k7.4-v138`)
 
-A release publicada na aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2026.12.30-k7.4-v138) traz o sistema completo rodando no relógio (`v138 #15` + rootfs AsteroidOS pronto para instalar, sem os firmwares proprietários `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Inclui a correção de standby do Marlin2 (`AT+ARMLOG=0` e `AT+LOGLEVEL=0`), controles de desligamento automático, tempo de tela (`15 s` / `30 s` / `1 min` / `2 min` / `5 min`) e toque duplo na hora para apagar a tela em Configurações > Tela (em PT-BR e EN), `ai35g-powerd` orientado a eventos, `journald` com `SyncIntervalSec=5m`, `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-timed.conf`, `ai35g-tuning.service` e `ai35g-pmsys-load.{py,service}`.
+A release publicada na aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2027.01.02-k7.4-v138) traz o sistema completo rodando no relógio (`v138 #15` + rootfs AsteroidOS de 1,5 GiB pronto para instalar, sem os firmwares proprietários `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Inclui preservação automática de dados do usuário em atualizações OTA, Configurações > Bateria e SSH, Apps abertos no visual do AsteroidOS, correção de reinício, fundo `FlatMesh` estático por padrão e os apps Monitor, MPV, Atualizações, ZapFast e Muse Watch já instalados.
 
 | Arquivo | Tamanho | SHA-256 |
 |---|---|---|
 | `asteroid-boot.img.zst` | 12.251.181 bytes | `c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6` |
-| `asteroidos.ext4.zst` | 217.549.533 bytes | `e229dc39761ae4bed446e34d745678c6bd761aa48be1bb177570b5214d62bb5c` |
+| `asteroidos.ext4.zst` | 267.140.063 bytes | `29e6b7c67e534ac10b7910ccd5bb333fc772a19c8465311fc3d86a0db6f3f03d` |
 
 Hashes das imagens descompactadas:
 - `asteroid-boot.img` (`v138 #15`, 36.700.160 bytes): `0d539aa6f56c1275928a20504c2381c62987f11e9b3d01bf41ddde03cbc93385`
-- `asteroidos.ext4` (1.342.177.280 bytes): `bf9abcea0d0bba34f63cb4a27e9f22e901fcd50f88966911f270fe4210b97962`
+- `asteroidos.ext4` (1.610.612.736 bytes): `713085c0f5767ea23216ff07a5f204fcb4709166e60e845ea9d64e07b9f8bf00`
 
 ## Estrutura do repositório
 

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=MPV Media Player
+Name=MPV
 Comment=Play music and videos from the watch storage
 Comment[pt_BR]=Reproduza músicas e vídeos do armazenamento do relógio
 Exec=/usr/bin/ai35g-media
-Icon=mpv
+Icon=ios-play-outline
 Terminal=false
 Categories=AudioVideo;Audio;Video;Player;
 X-Asteroid-Center-Color=#2975B5

@@ -25,6 +25,12 @@ SRC_URI = " \
     file://ai35g-powerd.service \
     file://ai35g-crownd.service \
     file://ai35g-sensord.service \
+    file://ai35g-shutdown-order.conf \
+    file://ai35g-shutdown-guard.service \
+    file://ai35g-migrate-user-data.service \
+    file://ai35g-migrate-user-data.py \
+    file://ai35g-ssh \
+    file://ai35g-ssh.sudoers \
     file://ai35g-localed.service \
     file://ai35g-updaterd.service \
     file://ai35g-boot-ok.service \
@@ -58,6 +64,8 @@ SRC_URI = " \
 S = "${UNPACKDIR}"
 
 SYSTEMD_SERVICE:${PN} = " \
+    ai35g-migrate-user-data.service \
+    ai35g-shutdown-guard.service \
     ai35g-powerd.service \
     ai35g-crownd.service \
     ai35g-localed.service \
@@ -75,7 +83,9 @@ do_configure[noexec] = "1"
 do_compile[noexec] = "1"
 
 do_install() {
-    install -d ${D}${bindir} ${D}${systemd_system_unitdir} \
+    install -d ${D}${bindir} ${D}${libexecdir} ${D}${systemd_system_unitdir} \
+               ${D}${sysconfdir}/sudoers.d \
+               ${D}${sysconfdir}/systemd/system/user@1000.service.d \
                ${D}${sysconfdir}/systemd/system/wpa_supplicant.service.d \
                ${D}${sysconfdir}/systemd/user/booster-asteroid-qt6.service.d \
                ${D}${sysconfdir}/systemd/timesyncd.conf.d \
@@ -88,6 +98,10 @@ do_install() {
                ${D}${datadir}/icons/hicolor/scalable/apps \
                ${D}${datadir}/asteroid-launcher/applauncher \
                ${D}${nonarch_base_libdir}/firmware
+
+    install -m 0644 ${UNPACKDIR}/ai35g-shutdown-order.conf ${D}${sysconfdir}/systemd/system/user@1000.service.d/20-ai35g-shutdown.conf
+    install -m 0755 ${UNPACKDIR}/ai35g-ssh ${D}${libexecdir}/ai35g-ssh
+    install -m 0440 ${UNPACKDIR}/ai35g-ssh.sudoers ${D}${sysconfdir}/sudoers.d/ai35g-ssh
 
     install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-propd ${D}${bindir}/ai35g-propd
     install -m 0755 ${UNPACKDIR}/srv/ai35g/rust_daemons/target/aarch64-unknown-linux-gnu/release/ai35g-powerd ${D}${bindir}/ai35g-powerd
@@ -104,9 +118,12 @@ do_install() {
     install -m 0755 ${UNPACKDIR}/ai35g-extract-fw.sh ${D}${bindir}/ai35g-extract-fw.sh
     install -m 0755 ${UNPACKDIR}/ai35g-pmsys-load.py ${D}${bindir}/ai35g-pmsys-load.py
     install -m 0755 ${UNPACKDIR}/ai35g-boot-ok.sh ${D}${bindir}/ai35g-boot-ok.sh
+    install -m 0755 ${UNPACKDIR}/ai35g-migrate-user-data.py ${D}${bindir}/ai35g-migrate-user-data.py
 
     for svc in ai35g-propd.service ai35g-powerd.service ai35g-crownd.service \
-               ai35g-sensord.service ai35g-localed.service ai35g-updaterd.service \
+               ai35g-sensord.service ai35g-shutdown-guard.service \
+               ai35g-migrate-user-data.service \
+               ai35g-localed.service ai35g-updaterd.service \
                ai35g-boot-ok.service \
                ai35g-usb-adb.service ai35g-extract-fw.service ai35g-wcn-init.service \
                ai35g-pmsys-load.service ai35g-tuning.service; do
@@ -143,4 +160,5 @@ do_install() {
     ln -sf /dev/null ${D}${sysconfdir}/systemd/system/systemd-networkd-wait-online.service
 }
 
-FILES:${PN} = "${bindir}/* ${systemd_system_unitdir}/* ${sysconfdir}/* ${datadir}/applications/* ${datadir}/icons/hicolor/scalable/apps/* ${nonarch_base_libdir}/firmware/*"
+RDEPENDS:${PN} += "openssh-sshd sudo python3-core python3-json python3-fcntl python3-io"
+FILES:${PN} = "${libexecdir}/ai35g-ssh ${bindir}/* ${systemd_system_unitdir}/* ${sysconfdir}/* ${datadir}/applications/* ${datadir}/icons/hicolor/scalable/apps/* ${nonarch_base_libdir}/firmware/*"

@@ -33,7 +33,7 @@ If `adb` is also missing (no `winget`), download [Android SDK Platform-Tools for
 
 If `adb devices` does not list the watch, install the Google USB Driver or the Spreadtrum/UNISOC USB driver and verify there is no warning icon in Device Manager.
 
-Download these three files from [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (`v2026.12.30-k7.4-v138`) into a simple folder such as `C:\ai35g`:
+Download these three files from [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (`v2027.01.02-k7.4-v138`) into a simple folder such as `C:\ai35g`:
 
 - `asteroid-boot.img.zst`
 - `asteroidos.ext4.zst`

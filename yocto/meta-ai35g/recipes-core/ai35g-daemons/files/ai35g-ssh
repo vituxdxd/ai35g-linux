@@ -1,0 +1,128 @@
+#!/usr/bin/python3 -I
+"""Manage the socket-activated OpenSSH service from Asteroid Settings."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+SOCKET = "sshd.socket"
+UNIT = Path("/etc/systemd/system/sshd.socket.d/90-ai35g-port.conf")
+POLICY = Path("/etc/ssh/sshd_config.d/00-ai35g.conf")
+SYSTEMCTL = "/usr/bin/systemctl"
+SSHD = "/usr/sbin/sshd"
+
+
+def run(*args):
+    result = subprocess.run(args, check=True, text=True, capture_output=True, timeout=12)
+    return result.stdout.strip()
+
+
+def service_state():
+    output = run(SYSTEMCTL, "show", SOCKET, "--property=ActiveState,UnitFileState,Listen")
+    info = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    ports = re.findall(r":(\d+) \(Stream\)", info.get("Listen", ""))
+    if not ports or len(set(ports)) != 1:
+        raise ValueError("Unsupported SSH socket configuration")
+    return info["ActiveState"] == "active", info["UnitFileState"] == "enabled", int(ports[0])
+
+
+def status():
+    active, enabled, port = service_state()
+    settings = dict(line.split(" ", 1) for line in run(SSHD, "-T").splitlines() if " " in line)
+    return {
+        "active": active, "enabled": enabled, "port": port,
+        "password": settings["passwordauthentication"] == "yes",
+        "root": settings["permitrootlogin"] != "no",
+        "empty": settings["permitemptypasswords"] == "yes",
+        "root_password": settings["permitrootlogin"] == "yes",
+    }
+
+
+def replace(path, data, mode=0o644):
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o755)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            os.chmod(out.name, mode)
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def configure_socket(active, enabled):
+    run(SYSTEMCTL, "enable" if enabled else "disable", SOCKET)
+    run(SYSTEMCTL, "restart" if active else "stop", SOCKET)
+
+
+def apply(request):
+    if not isinstance(request, dict) or set(request) != {"active", "port", "password", "root"}:
+        raise ValueError("Invalid settings")
+    if any(type(request[k]) is not bool for k in ("active", "password", "root")):
+        raise ValueError("Invalid switches")
+    port = request["port"]
+    if type(port) is not int or not (port == 22 or 1024 <= port <= 65535):
+        raise ValueError("Invalid port")
+    active, enabled, old_port = service_state()
+    if request["active"]:
+        run(SYSTEMCTL, "start", "sshdgenkeys.service")
+    previous = {p: p.read_bytes() if p.exists() else None for p in (POLICY, UNIT)}
+    password = "yes" if request["password"] else "no"
+    root = "prohibit-password" if request["root"] else "no"
+    policy = (f"PermitRootLogin {root}\nPasswordAuthentication {password}\n"
+              "PermitEmptyPasswords no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\n")
+    changed_socket = False
+    old_term = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    old_hup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        replace(POLICY, policy.encode(), 0o644)
+        run(SSHD, "-t")
+        if old_port != port:
+            replace(UNIT, f"[Socket]\nListenStream=\nListenStream={port}\n".encode(), 0o644)
+            run(SYSTEMCTL, "daemon-reload")
+        if active != request["active"] or enabled != request["active"] or port != old_port:
+            changed_socket = True
+            configure_socket(request["active"], request["active"])
+        result = status()
+        if result["empty"] or result["root_password"] or any(result[k] != request[k] for k in request):
+            raise ValueError("SSH settings did not take effect")
+        return result
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError):
+        for path, data in previous.items():
+            replace(path, data, 0o644)
+        run(SYSTEMCTL, "daemon-reload")
+        if changed_socket:
+            configure_socket(active, enabled)
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGHUP, old_hup)
+
+
+def main():
+    if os.geteuid() != 0 or sys.argv[1:] not in (["status"], ["apply"]):
+        return 2
+    os.umask(0o077)
+    with open("/run/ai35g-ssh.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = status() if sys.argv[1] == "status" else apply(json.loads(sys.stdin.buffer.read(512)))
+        print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError):
+        sys.exit(1)

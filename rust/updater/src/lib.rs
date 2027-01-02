@@ -1,16 +1,15 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const PUBKEY_FALLBACK: &str = "45eb0206861e8783f13871b2a4927b3cee5b6208f83a00b7b350ae7a1b4d4bfb";
 pub const DOMAIN: &[u8] = b"ai35g-release-manifest-v1\n";
 pub const CONFIG_PATH: &str = "/etc/ai35g-updater/config.json";
 pub const DEFAULT_BASE_URL: &str = "https://raw.githubusercontent.com/vituxdxd/ai35g-linux/main/updates/stable";
@@ -19,11 +18,12 @@ pub const RUN_DIR: &str = "/run/ai35g-updater";
 pub const SDCARD_DIR: &str = "/mnt/sdcard/media/0";
 pub const STATE_DIR: &str = "/mnt/sdcard/media/0/.ai35g-updater";
 pub const STATE_FILE: &str = "/mnt/sdcard/media/0/.ai35g-updater/state.json";
+pub const PENDING_FILE: &str = "/mnt/sdcard/media/0/.ai35g-updater/pending.json";
 pub const ROOTFS_FILE: &str = "/mnt/sdcard/media/0/asteroidos.ext4";
 pub const ROOTFS_NEW: &str = "/mnt/sdcard/media/0/asteroidos-new.ext4";
 pub const ROOTFS_PREV: &str = "/mnt/sdcard/media/0/asteroidos-prev.ext4";
 pub const ROOTFS_WORK: &str = "/mnt/sdcard/media/0/asteroidos-work.ext4";
-pub const UPDATE_DIR: &str = "/mnt/sdcard/media/0/update";
+pub const UPDATE_DIR: &str = "/mnt/sdcard/media/0/.ai35g-updater/downloads";
 pub const BOOT_DEV: &str = "/dev/mmcblk0p32";
 pub const BOOT_SYSFS_SIZE: &str = "/sys/class/block/mmcblk0p32/size";
 pub const BOOT_PREV: &str = "/mnt/sdcard/media/0/ai35g-boot-prev.img";
@@ -113,11 +113,12 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load() -> Self {
+    pub fn load() -> Result<Self, String> {
         let path = std::env::var("AI35G_UPDATER_CONFIG").unwrap_or_else(|_| CONFIG_PATH.to_string());
         match fs::read_to_string(&path) {
-            Ok(s) => serde_json::from_str::<Config>(&s).unwrap_or_default(),
-            Err(_) => Config::default(),
+            Ok(s) => serde_json::from_str(&s).map_err(|e| format!("configuração inválida: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && path == CONFIG_PATH => Ok(Self::default()),
+            Err(e) => Err(format!("ler configuração: {e}")),
         }
     }
     pub fn base_url_trimmed(&self) -> &str {
@@ -205,8 +206,16 @@ impl Manifest {
         if self.artifacts.is_empty() {
             return Err("manifesto sem artefatos".into());
         }
+        let mut names = HashSet::new();
+        let mut kinds = HashSet::new();
         for a in &self.artifacts {
-            if a.name.is_empty() || a.name.contains('/') || a.name.contains('\\') || a.name == "." || a.name == ".." {
+            if !names.insert(&a.name) || !kinds.insert(a.resolved_kind()) {
+                return Err("artefatos duplicados no manifesto".into());
+            }
+            if a.raw_size_bytes.is_some_and(|n| n == 0 || n > 4 * 1024 * 1024 * 1024) {
+                return Err(format!("tamanho descompactado inválido para {}", a.name));
+            }
+            if a.name == "boot.img" || a.name.is_empty() || a.name.contains('/') || a.name.contains('\\') || a.name == "." || a.name == ".." {
                 return Err(format!("nome de artefato inválido: {}", a.name));
             }
             if a.size_bytes == 0 || a.size_bytes > 4 * 1024 * 1024 * 1024 {
@@ -274,10 +283,8 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 }
 
 pub fn read_public_key(cfg: &Config) -> Result<[u8; 32], String> {
-    let raw = match fs::read_to_string(&cfg.public_key_file) {
-        Ok(s) => s,
-        Err(_) => PUBKEY_FALLBACK.to_string(),
-    };
+    let raw = fs::read_to_string(&cfg.public_key_file)
+        .map_err(|e| format!("ler chave pública: {e}"))?;
     let mut token = None;
     for line in raw.lines() {
         let line = line.trim();
@@ -380,44 +387,37 @@ pub fn read_installed_state() -> InstalledState {
 }
 
 pub fn save_installed_state(st: &InstalledState) -> Result<(), String> {
-    fs::create_dir_all(STATE_DIR).map_err(|e| format!("criar {}: {}", STATE_DIR, e))?;
-    let tmp = format!("{}.tmp", STATE_FILE);
+    ensure_state_dir()?;
     let data = serde_json::to_vec_pretty(st).map_err(|e| e.to_string())?;
-    {
-        let mut f = File::create(&tmp).map_err(|e| format!("criar {}: {}", tmp, e))?;
-        f.write_all(&data).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, STATE_FILE).map_err(|e| format!("renomear estado: {}", e))?;
-    let _ = fs::set_permissions(STATE_FILE, fs::Permissions::from_mode(0o644));
-    Ok(())
+    atomic_write(STATE_FILE, &data, 0o644)
 }
 
 pub fn atomic_write(path: &str, data: &[u8], mode: u32) -> Result<(), String> {
-    let tmp = format!("{}.tmp", path);
-    {
-        let mut f = File::create(&tmp).map_err(|e| format!("criar {}: {}", tmp, e))?;
-        f.write_all(data).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-    fs::rename(&tmp, path).map_err(|e| format!("renomear {}: {}", path, e))?;
-    Ok(())
+    let tmp = format!("{}.tmp.{}", path, std::process::id());
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)
+        .map_err(|e| format!("criar {tmp}: {e}"))?;
+    let result = f.write_all(data).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result.map_err(|e| format!("gravar {path}: {e}"))
 }
 
 pub fn url_allowed(url: &str, allow_insecure: bool) -> bool {
     url.starts_with("https://") || (allow_insecure && url.starts_with("http://"))
 }
 
-pub fn curl_download(url: &str, dest: &Path, allow_insecure: bool, max_time: u64, mut on_progress: impl FnMut(u64)) -> Result<(), String> {
+pub fn curl_download(url: &str, dest: &Path, allow_insecure: bool, max_time: u64, max_bytes: u64, mut on_progress: impl FnMut(u64)) -> Result<(), String> {
     if !url_allowed(url, allow_insecure) {
         return Err(format!("URL bloqueada: {}", url));
     }
-    let _ = fs::remove_file(dest);
+    if dest.exists() {
+        fs::remove_file(dest).map_err(|e| format!("limpar destino: {e}"))?;
+    }
     let proto = if url.starts_with("https://") { "=https" } else { "=http" };
     let mut child = Command::new("/usr/bin/curl")
         .args([
-            "--fail", "--location", "--silent", "--show-error",
+            "--disable", "--fail", "--location", "--silent", "--show-error",
+            "--max-redirs", "8", "--max-filesize", &max_bytes.to_string(),
+            "--proto-redir", proto,
             "--connect-timeout", "20", "--max-time", &max_time.to_string(),
             "--proto", proto, "--output",
         ])
@@ -548,11 +548,11 @@ pub struct DecompressOutput {
     pub sha256: String,
 }
 
-pub fn decompress_zst(input: &Path, output: &Path, sparse: bool, mut on_progress: impl FnMut(u64)) -> Result<DecompressOutput, String> {
+pub fn decompress_zst(input: &Path, output: &Path, sparse: bool, max_bytes: u64, mut on_progress: impl FnMut(u64)) -> Result<DecompressOutput, String> {
     let zstd = ZstdFns::load()?;
     let fin = File::open(input).map_err(|e| format!("abrir {}: {}", input.display(), e))?;
     let mut reader = BufReader::new(fin);
-    let fout = OpenOptions::new().create(true).truncate(true).read(true).write(true).open(output)
+    let fout = OpenOptions::new().create_new(true).mode(0o600).write(true).open(output)
         .map_err(|e| format!("criar {}: {}", output.display(), e))?;
     let mut writer = std::io::BufWriter::with_capacity(256 * 1024, fout);
     let ds = unsafe { (zstd.create)() };
@@ -581,6 +581,9 @@ pub fn decompress_zst(input: &Path, output: &Path, sparse: bool, mut on_progress
             }
             last_ret = ret;
             if zout.pos > 0 {
+                if total + zout.pos as u64 > max_bytes {
+                    return Err("imagem descompactada excede o limite".into());
+                }
                 let out = &out_buf[..zout.pos];
                 hasher.update(out);
                 if sparse {
@@ -621,10 +624,10 @@ pub fn decompress_zst(input: &Path, output: &Path, sparse: bool, mut on_progress
         return Err(format!("stream zstd truncado (código {})", last_ret));
     }
     writer.flush().map_err(|e| format!("flush saída: {}", e))?;
-    let mut f = writer.into_inner().map_err(|e| format!("finalizar saída: {}", e))?;
+    let f = writer.into_inner().map_err(|e| format!("finalizar saída: {}", e))?;
     f.set_len(logical_pos).map_err(|e| format!("definir tamanho saída: {}", e))?;
     f.sync_all().map_err(|e| format!("fsync saída: {}", e))?;
-    let _ = fs::set_permissions(output, fs::Permissions::from_mode(0o664));
+
     Ok(DecompressOutput { size: total, sha256: hex_encode(&hasher.finalize()) })
 }
 
@@ -674,10 +677,9 @@ pub fn battery_ok() -> Result<bool, String> {
         let st = status.trim().to_ascii_lowercase();
         if st == "charging" || st == "full" { return Ok(true); }
         let cap: i32 = fs::read_to_string(p.join("capacity")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(-1);
-        if cap < 0 || cap >= 15 { return Ok(true); }
-        return Ok(false);
+        return Ok((15..=100).contains(&cap));
     }
-    Ok(true)
+    Err("bateria não detectada".into())
 }
 
 pub fn validate_artifact_url(url: &str, allow_insecure: bool) -> Result<(), String> {
@@ -686,13 +688,12 @@ pub fn validate_artifact_url(url: &str, allow_insecure: bool) -> Result<(), Stri
 }
 
 pub fn reboot_system() -> Result<(), String> {
-    let _ = Command::new("/usr/bin/systemctl").arg("reboot").status();
-    Ok(())
+    let status = Command::new("/usr/bin/systemctl").arg("reboot").status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err("falha ao reiniciar".into()) }
 }
 
-pub fn ensure_state_dir() {
-    let _ = fs::create_dir_all(STATE_DIR);
-    let _ = fs::set_permissions(STATE_DIR, fs::Permissions::from_mode(0o755));
+pub fn ensure_state_dir() -> Result<(), String> {
+    makedirs(STATE_DIR, 0o755)
 }
 
 pub fn remove_file_if_exists(path: &str) -> u64 {
@@ -706,18 +707,123 @@ pub fn remove_file_if_exists(path: &str) -> u64 {
 }
 
 pub fn find_battery_threshold_ok() -> bool {
-    battery_ok().unwrap_or(true)
+    battery_ok().unwrap_or(false)
 }
 
 pub fn list_legacy_backups() -> Vec<&'static str> {
     let mut v = Vec::new();
     if Path::new(ROOTFS_WORK).is_file() { v.push(ROOTFS_WORK); }
     if Path::new(ROOTFS_PREV).is_file() { v.push(ROOTFS_PREV); }
+    if Path::new(BOOT_PREV).is_file() { v.push(BOOT_PREV); }
     v
 }
 
 pub fn makedirs(path: &str, mode: u32) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| format!("criar {}: {}", path, e))?;
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return Err(format!("diretório inseguro: {path}"));
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn sample_cfg() -> Config {
+        Config::default()
+    }
+
+    fn sample_manifest() -> Manifest {
+        Manifest {
+            schema: 1,
+            device: "ai35g".into(),
+            channel: "stable".into(),
+            version: "v2026.12.31-k7.4-v138".into(),
+            kernel: "7.4.0-ai35g".into(),
+            published_at: "2026-12-31T04:23:30Z".into(),
+            notes: "test".into(),
+            artifacts: vec![
+                ManifestArtifact {
+                    name: "asteroid-boot.img.zst".into(),
+                    size_bytes: 12_251_181,
+                    sha256: "a".repeat(64),
+                    url: "https://example.invalid/asteroid-boot.img.zst".into(),
+                    kind: Some("boot".into()),
+                    raw_size_bytes: Some(36_700_160),
+                    raw_sha256: Some("b".repeat(64)),
+                },
+                ManifestArtifact {
+                    name: "asteroidos.ext4.zst".into(),
+                    size_bytes: 217_555_537,
+                    sha256: "c".repeat(64),
+                    url: "https://example.invalid/asteroidos.ext4.zst".into(),
+                    kind: Some("rootfs".into()),
+                    raw_size_bytes: Some(1_342_177_280),
+                    raw_sha256: Some("d".repeat(64)),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn manifest_validation_accepts_valid_and_rejects_bad_cases() {
+        let cfg = sample_cfg();
+        let valid = sample_manifest();
+        assert!(valid.validate(&cfg).is_ok());
+
+        let mut dup_kind = valid.clone();
+        dup_kind.artifacts[1].kind = Some("boot".into());
+        assert!(dup_kind.validate(&cfg).is_err());
+
+        let mut bad_name = valid.clone();
+        bad_name.artifacts[0].name = "../evil.zst".into();
+        assert!(bad_name.validate(&cfg).is_err());
+
+        let mut reserved_boot = valid.clone();
+        reserved_boot.artifacts[0].name = "boot.img".into();
+        assert!(reserved_boot.validate(&cfg).is_err());
+
+        let mut bad_url = valid.clone();
+        bad_url.artifacts[0].url = "http://example.invalid/boot.zst".into();
+        assert!(bad_url.validate(&cfg).is_err());
+
+        let mut bad_device = valid.clone();
+        bad_device.device = "other".into();
+        assert!(bad_device.validate(&cfg).is_err());
+    }
+
+    #[test]
+    fn signature_verification_checks_domain_and_integrity() {
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let pubkey = signing_key.verifying_key().to_bytes();
+        let manifest_bytes = br#"{"schema":1,"device":"ai35g"}"#;
+
+        let mut msg = Vec::new();
+        msg.extend_from_slice(DOMAIN);
+        msg.extend_from_slice(manifest_bytes);
+        let sig = signing_key.sign(&msg).to_bytes();
+
+        assert!(verify_manifest_signature(manifest_bytes, &sig, &pubkey).is_ok());
+        assert!(verify_manifest_signature(br#"{"schema":2,"device":"ai35g"}"#, &sig, &pubkey).is_err());
+        assert!(verify_manifest_signature(manifest_bytes, &sig[..63], &pubkey).is_err());
+
+        // Raw signature without domain prefix must be rejected.
+        let raw_sig = signing_key.sign(manifest_bytes).to_bytes();
+        assert!(verify_manifest_signature(manifest_bytes, &raw_sig, &pubkey).is_err());
+    }
+
+    #[test]
+    fn url_and_hex_helpers() {
+        assert!(url_allowed("https://example.invalid/a", false));
+        assert!(!url_allowed("http://example.invalid/a", false));
+        assert!(url_allowed("http://example.invalid/a", true));
+        assert!(!url_allowed("file:///etc/passwd", true));
+        assert!(is_sha256_hex(&"0123456789abcdef".repeat(4)));
+        assert!(!is_sha256_hex("short"));
+        assert_eq!(hex_encode(&hex_decode("deadbeef").unwrap()), "deadbeef");
+    }
 }

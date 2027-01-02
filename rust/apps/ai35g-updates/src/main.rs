@@ -38,12 +38,27 @@ enum Lang {
     En,
 }
 
+fn locale_from_conf() -> Option<String> {
+    let raw = std::fs::read_to_string("/etc/locale.conf").ok()?;
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("LANG=") {
+            let clean = val.trim().trim_matches('"').trim_matches('\'');
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
 impl Lang {
     fn detect() -> Self {
         let raw = std::env::var("LC_ALL")
             .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var("LANG").ok().filter(|v| !v.is_empty()))
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| std::env::var("LANG").ok().filter(|v| !v.trim().is_empty()))
+            .or_else(locale_from_conf)
             .unwrap_or_default();
         if raw.trim().to_ascii_lowercase().starts_with("pt") {
             Lang::Pt
@@ -305,6 +320,7 @@ enum BusyKind {
     Downloading,
     Verifying,
     Installing,
+    Confirming,
     Cleaning,
 }
 
@@ -336,6 +352,7 @@ fn classify(snap: Option<&Status>, connected: Option<bool>) -> Screen {
         "downloading" => Screen::Busy(BusyKind::Downloading),
         "verifying" => Screen::Busy(BusyKind::Verifying),
         "installing" => Screen::Busy(BusyKind::Installing),
+        "confirming" => Screen::Busy(BusyKind::Confirming),
         "cleaning" => Screen::Busy(BusyKind::Cleaning),
         "update_available" => Screen::Update,
         "error" => Screen::Error,
@@ -1308,17 +1325,13 @@ fn draw_error(ui: &mut Ui, snap: &Status, lang: Lang) {
 }
 
 fn draw_reboot(ui: &mut Ui, snap: &Status, lang: Lang, reboot_sent: bool) {
-    let version = if !snap.installed_version.trim().is_empty() {
-        snap.installed_version.trim()
-    } else {
-        snap.current_version.trim()
-    };
+    let version = snap.latest_version.as_deref().unwrap_or(&snap.installed_version).trim();
     top_spacer(ui, 170.0, 0.42);
     ui.vertical_centered(|ui| {
         draw_status_disc(ui, 32.0, DiscIcon::Power, WHITE);
         ui.add_space(12.0);
         ui.label(
-            RichText::new(lang.t("Atualização instalada", "Update installed"))
+            RichText::new(lang.t("Atualização pronta", "Update ready"))
                 .font(asteroid_ui::font_regular(21.0))
                 .color(WHITE),
         );
@@ -1337,7 +1350,7 @@ fn draw_reboot(ui: &mut Ui, snap: &Status, lang: Lang, reboot_sent: bool) {
                 Label::new(
                     RichText::new(format!(
                         "{} {}",
-                        lang.t("Versão instalada:", "Installed version:"),
+                        lang.t("Nova versão:", "New version:"),
                         version
                     ))
                     .font(asteroid_ui::font_regular(12.0))
@@ -1392,6 +1405,10 @@ fn draw_busy(ui: &mut Ui, snap: &Status, lang: Lang, kind: BusyKind) {
                 "Aplicando a atualização. Não desligue o relógio.",
                 "Applying the update. Don't turn off the watch.",
             ),
+        ),
+        BusyKind::Confirming => (
+            lang.t("Confirmando a atualização...", "Confirming the update..."),
+            lang.t("Aguarde a verificação após a reinicialização.", "Waiting for the check after restart."),
         ),
         BusyKind::Cleaning => (
             lang.t("Limpando...", "Cleaning..."),
@@ -1547,6 +1564,10 @@ mod tests {
         assert_eq!(
             classify(Some(&status_with("installing")), Some(true)),
             Screen::Busy(BusyKind::Installing)
+        );
+        assert_eq!(
+            classify(Some(&status_with("confirming")), Some(true)),
+            Screen::Busy(BusyKind::Confirming)
         );
         assert_eq!(
             classify(Some(&status_with("cleaning")), Some(true)),

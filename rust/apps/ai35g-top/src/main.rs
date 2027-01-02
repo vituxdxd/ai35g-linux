@@ -64,12 +64,27 @@ enum Lang {
     En,
 }
 
+fn locale_from_conf() -> Option<String> {
+    let raw = fs::read_to_string("/etc/locale.conf").ok()?;
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("LANG=") {
+            let clean = val.trim().trim_matches('"').trim_matches('\'');
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
 impl Lang {
     fn detect() -> Self {
         let locale = ["LC_ALL", "LANG"]
             .iter()
             .filter_map(|k| std::env::var(k).ok())
-            .find(|v| !v.trim().is_empty());
+            .find(|v| !v.trim().is_empty())
+            .or_else(locale_from_conf);
         match locale {
             Some(v) if v.trim().to_ascii_lowercase().starts_with("pt") => Lang::Pt,
             _ => Lang::En,

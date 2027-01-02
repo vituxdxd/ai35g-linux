@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep the AI35G awake while stopping the UI and the radios
+After=user@1000.service mce.service dsme.service bluetooth.service connman.service
+ConditionPathExists=/sys/power/wake_lock
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/bin/sh -c 'if [ "$(/usr/bin/systemctl is-system-running)" = stopping ]; then echo ai35g_shutdown > /sys/power/wake_lock; fi'
+
+[Install]
+WantedBy=multi-user.target

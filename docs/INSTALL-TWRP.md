@@ -12,7 +12,7 @@ No computador, instale `adb`, `zstd` e `sha256sum`. Os três arquivos esperados 
 - `asteroidos.ext4.zst`
 - `SHA256SUMS`
 
-Baixe os três arquivos da aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (versão `v2026.12.30-k7.4-v138`). Se preferir compilar por conta própria, use `patches/` e [yocto/README.md](../yocto/README.md), empacotando o boot com `scripts/pack_k74.py`.
+Baixe os três arquivos da aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (versão `v2027.01.02-k7.4-v138`). Se preferir compilar por conta própria, use `patches/` e [yocto/README.md](../yocto/README.md), empacotando o boot com `scripts/pack_k74.py`.
 
 Não siga este guia em outro modelo de smartwatch ou revisão de placa sem conferir antes o mapa de partições em `/sys/class/block/mmcblk0p*/uevent`.
 

@@ -43,7 +43,12 @@ const PILL_BORDER_ACTIVE_ALPHA: u8 = 140;
 // Media catalog
 // ---------------------------------------------------------------------------
 
-const SOCKET_PATH: &str = "/tmp/ai35g-media.sock";
+fn socket_path() -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    runtime.join(format!("ai35g-media-{}.sock", std::process::id()))
+}
+
 const MAX_ITEMS: usize = 500;
 const MAX_DEPTH: usize = 4;
 const MAX_VISITED: usize = 60_000;
@@ -54,6 +59,9 @@ const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "webm", "3gp", "avi", "mov"];
 const COMMON_DIRS: &[&str] = &[
     "music",
     "movies",
+    "dcim",
+    "pictures",
+    "camera",
     "download",
     "notifications",
     "podcasts",
@@ -130,6 +138,20 @@ fn classify_ext(ext: &str) -> Option<MediaKind> {
     }
 }
 
+fn locale_from_conf() -> Option<String> {
+    let raw = fs::read_to_string("/etc/locale.conf").ok()?;
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("LANG=") {
+            let clean = val.trim().trim_matches('"').trim_matches('\'');
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Lang {
     pt: bool,
@@ -139,9 +161,10 @@ impl Lang {
     fn detect() -> Self {
         let val = ["LC_ALL", "LANG"]
             .iter()
-            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+            .or_else(locale_from_conf);
         let pt = val
-            .map(|v| v.to_ascii_lowercase().starts_with("pt"))
+            .map(|v| v.trim().to_ascii_lowercase().starts_with("pt"))
             .unwrap_or(false);
         Self { pt }
     }
@@ -401,7 +424,7 @@ fn resolve_mpv() -> PathBuf {
 
 fn send_ipc_quit() -> std::io::Result<()> {
     use std::os::unix::net::UnixStream;
-    let mut stream = UnixStream::connect(SOCKET_PATH)?;
+    let mut stream = UnixStream::connect(socket_path())?;
     stream.set_write_timeout(Some(Duration::from_millis(120)))?;
     stream.write_all(b"{\"command\":[\"quit\"]}\n")?;
     stream.flush()
@@ -438,13 +461,12 @@ fn stop_playback(shared: &Arc<Mutex<PlayState>>) {
             let _ = child.wait();
         }
     }
-    let _ = fs::remove_file(SOCKET_PATH);
+    let _ = fs::remove_file(socket_path());
 }
 
 fn start_playback(shared: &Arc<Mutex<PlayState>>, item: &MediaItem) {
     // Only one player at a time: kill/wait any previous child first.
     stop_playback(shared);
-    let _ = fs::remove_file(SOCKET_PATH);
 
     let mpv = resolve_mpv();
     let mut cmd = Command::new(&mpv);
@@ -454,7 +476,7 @@ fn start_playback(shared: &Arc<Mutex<PlayState>>, item: &MediaItem) {
             cmd.arg("--no-video")
                 .arg("--audio-display=no")
                 .arg("--really-quiet")
-                .arg(format!("--input-ipc-server={}", SOCKET_PATH));
+                .arg(format!("--input-ipc-server={}", socket_path().display()));
         }
         MediaKind::Video => {
             cmd.arg("--really-quiet")
@@ -471,6 +493,29 @@ fn start_playback(shared: &Arc<Mutex<PlayState>>, item: &MediaItem) {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
+            fn getpid() -> i32;
+            fn getppid() -> i32;
+            fn raise(sig: i32) -> i32;
+        }
+        const PR_SET_PDEATHSIG: i32 = 1;
+        const SIGTERM: i32 = 15;
+        let parent_pid = unsafe { getpid() };
+        unsafe {
+            cmd.pre_exec(move || {
+                prctl(PR_SET_PDEATHSIG, SIGTERM as usize, 0, 0, 0);
+                if getppid() != parent_pid {
+                    raise(SIGTERM);
+                }
+                Ok(())
+            });
+        }
+    }
 
     match cmd.spawn() {
         Ok(child) => {
@@ -516,7 +561,7 @@ fn monitor_loop(weak: Weak<Mutex<PlayState>>, ctx: egui::Context) {
                 g.child = None;
                 g.name.clear();
                 if kind == Some(MediaKind::Audio) {
-                    let _ = fs::remove_file(SOCKET_PATH);
+                    let _ = fs::remove_file(socket_path());
                 }
                 if code != Some(0) {
                     g.notice = Some(Notice::MpvExit(code));
@@ -558,7 +603,7 @@ impl MediaApp {
 
         let scan = Arc::new(Mutex::new(ScanState::default()));
         let play = Arc::new(Mutex::new(PlayState::default()));
-        let _ = fs::remove_file(SOCKET_PATH);
+        let _ = fs::remove_file(socket_path());
 
         let weak = Arc::downgrade(&play);
         let mctx = cc.egui_ctx.clone();

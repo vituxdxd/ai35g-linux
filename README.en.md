@@ -37,7 +37,11 @@ The watch currently runs kernel `v138 #15`, built from the 30 patches in this re
 - MPV Media Player is now the Rust app `ai35g-media`, which lists music and videos from storage and plays them through `mpv` fullscreen or audio-only.
 - HTOP is now the Rust app `ai35g-top` (Monitor), with processes, CPU, memory, temperature, battery, and the option to stop user processes.
 - The compass displays the heading normally with `needs_calibration = 1` in sensorfw `primaryuse.conf`.
-- The Ed25519-signed update channel is implemented in Rust (`ai35g-updaterd`, `ai35g-updates`, and `ai35g-updater`). Publishing and recovery steps are in [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md).
+- The Ed25519-signed update channel is implemented in Rust (`ai35g-updaterd`, `ai35g-updates`, and `ai35g-updater`), now with automatic first-boot user data migration (`ai35g-migrate-user-data.service`) and post-boot confirmation before clearing rollback state. Details are in [docs/en/UPDATE-CHANNEL.md](docs/en/UPDATE-CHANNEL.md).
+- New Settings > SSH page showing the watch's local IP, service toggle, port selector (`22`, `2222`, `8022`, `22222`), password toggle, and key-only root access, blocking empty passwords when applied.
+- Native AsteroidOS-styled Recent apps switcher with the active card centered, fixed header title without overlap, working "Clear all", and flicker-free swipe-back return transitions.
+- Fixed shutdown ordering (`ai35g-shutdown-guard.service` and `user@1000.service.d`) so Power > Reboot completes cleanly without stalling on Bluetooth or MCE.
+- ZapFast (`v0.23.0-ai35g.1`) and Muse Watch (with mascot launcher icon) are now bundled in the clean release image with no personal data or credentials.
  - The animated `FlatMesh` background redrew the screen around 11 times per second in the launcher and every Qt app, causing continuous GPU load and visual jank. It now starts static and can be enabled in Settings > Battery. With the background static, idle launcher and app GPU IRQs dropped to zero.
  - New Settings > Battery page, titled "Battery saver": collects the biggest power drains and gives each option a one-line explanation. It controls Wi-Fi, Bluetooth, always-on display (AOD), auto screen off with a 15 s to 5 min timeout, brightness, tap and tilt to wake (when available), animated background, haptics, close apps on screen off, and power profile (Normal, Turbo, Eco, applied by `ai35g-powerd`). Defaults stay at normal system use; turning off unused features saves more battery. The cellular modem stays off by default. The PT-BR menu also replaces the clipped "Modo criado-mudo" label with "Modo noturno" and translates "Quick Panel" to "Painel rápido".
  - `ai35g-top` and `ai35g-updates` stop polling and repainting when their window leaves the foreground. They ask the compositor over D-Bus which process is on top and resume as soon as the app is reopened.
@@ -53,17 +57,14 @@ The watch currently runs kernel `v138 #15`, built from the 30 patches in this re
 - Heart-rate/PPG and ambient light sensors: neither responded on I2C even with `vddsim2` enabled, and the stock Android image sets `jx.heartrate=false`. The heart-rate app is no longer shown in the launcher; the light sensor remains unavailable.
 - Raw host USB reset (`USBDEVFS_RESET`) can still leave ADB offline until reboot.
 - `mpv` drops frames at 1080p (`21/60` in testing) due to CPU-to-GPU upload overhead on Mali-T820; up to 720p plays smoothly.
-- Real rootfs/boot swap through the update channel with a new signed release still needs a hardware test. Download, signature and hash checks, and invalid-image rejection have already been tested on the watch.
 
-## Planned Rust projects
+## Rust projects for the watch
 
-The goal is to keep native apps lean enough for 1.78 GiB RAM and a 412x502 display. Three Rust projects are planned:
+The goal is to keep native apps lean enough for 1.78 GiB RAM and a 412x502 display:
 
-1. Native Rust browser: an earlier Servo experiment was removed after poor results, and Chromium Ozone Wayland was dropped as too heavy for a wristwatch screen. The plan is a lightweight Rust browser integrated into the AsteroidOS launcher, using the V4L2/Wayland pipeline where video is needed.
-2. ZapFast fork in Rust: adapting ZapFast for the rectangular watch display, touch and crown navigation, low background usage, and `meta-ai35g` packaging.
-3. Muse AI gadget in Rust: a native wrist client using the working VBC/SC2721 microphone and speaker over ALSA.
-
-None of these three ship in this repository yet; prototypes will be linked or added once tested on hardware.
+1. ZapFast (`vituxdxd/zapfast`, `v0.23.0-ai35g.1`): ready and bundled in the release image, adapted for the rectangular display with its own keyboard and bottom bar.
+2. Muse Watch: daemon and Rust UI (`eframe 0.38`) bundled in the release image with 17 local commands and the mascot launcher icon.
+3. Native Rust browser (planned): an earlier Servo experiment was removed after poor results, and Chromium Ozone Wayland was dropped as too heavy for a wristwatch screen. A lightweight Rust browser remains planned.
 
 ## Documentation
 
@@ -90,18 +91,18 @@ On first boot, `ai35g-extract-fw.service` runs `scripts/ai35g-extract-fw.sh`, re
 
 The only small radio file tracked in the repo is `ai35g_wcn_cali.bin` (3,920 bytes), a generic RF calibration table containing no MAC address or serial number.
 
-## Release images (`v2026.12.30-k7.4-v138`)
+## Release images (`v2027.01.02-k7.4-v138`)
 
-The release published under [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2026.12.30-k7.4-v138) matches the exact stack running on the watch (`v138 #15` + ready-to-flash AsteroidOS rootfs, without proprietary firmwares `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). Includes the Marlin2 standby fix (`AT+ARMLOG=0` and `AT+LOGLEVEL=0`), configurable Auto screen off, Screen timeout (`15 s` / `30 s` / `1 min` / `2 min` / `5 min`), and Double-tap clock off in Settings > Display (PT-BR and EN), event-driven `ai35g-powerd`, `journald` with `SyncIntervalSec=5m`, `ffmpeg`, `v4l-utils`, `mpv`, `MainVolume2`, `primaryuse.conf` (250 ms), `ai35g-timed.conf`, `ai35g-tuning.service`, and `ai35g-pmsys-load.{py,service}`.
+The release published under [Releases](https://github.com/vituxdxd/ai35g-linux/releases/tag/v2027.01.02-k7.4-v138) matches the full stack running on the watch (`v138 #15` + 1.5 GiB ready-to-flash AsteroidOS rootfs, without proprietary firmwares `wcnmodem.bin`/`gpsgl.bin`/`gpsbd.bin`/`pm_sys`). It includes automatic user data migration across OTA updates, Settings > Battery and SSH, native-styled Recent apps, clean reboot ordering, static-by-default `FlatMesh` backgrounds, and Monitor, MPV, Updates, ZapFast, and Muse Watch preinstalled.
 
 | File | Size | SHA-256 |
 |---|---|---|
 | `asteroid-boot.img.zst` | 12,251,181 bytes | `c20519f235e44e03bf2352491d5842915e109833d8baddd7d524a4a2ea0f93f6` |
-| `asteroidos.ext4.zst` | 217,549,533 bytes | `e229dc39761ae4bed446e34d745678c6bd761aa48be1bb177570b5214d62bb5c` |
+| `asteroidos.ext4.zst` | 267,140,063 bytes | `29e6b7c67e534ac10b7910ccd5bb333fc772a19c8465311fc3d86a0db6f3f03d` |
 
 Uncompressed image hashes:
 - `asteroid-boot.img` (`v138 #15`, 36,700,160 bytes): `0d539aa6f56c1275928a20504c2381c62987f11e9b3d01bf41ddde03cbc93385`
-- `asteroidos.ext4` (1,342,177,280 bytes): `bf9abcea0d0bba34f63cb4a27e9f22e901fcd50f88966911f270fe4210b97962`
+- `asteroidos.ext4` (1,610,612,736 bytes): `713085c0f5767ea23216ff07a5f204fcb4709166e60e845ea9d64e07b9f8bf00`
 
 ## Repository layout
 

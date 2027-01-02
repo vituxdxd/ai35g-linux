@@ -1,11 +1,11 @@
 [Unit]
 Description=AI35G confirm successful boot after an update
-After=graphical.target
+After=local-fs.target systemd-user-sessions.service sshd.socket ai35g-updaterd.service
 
 [Service]
-Type=oneshot
+Type=simple
 ExecStart=/usr/bin/ai35g-boot-ok.sh
 RemainAfterExit=yes
 
 [Install]
-WantedBy=graphical.target
+WantedBy=multi-user.target

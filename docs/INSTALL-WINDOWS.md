@@ -33,7 +33,7 @@ Se também faltar o `adb` (sem `winget`), baixe o [Android SDK Platform-Tools pa
 
 Se o Windows não reconhecer o relógio no `adb devices`, instale o driver USB Android (Google USB Driver) ou o driver Spreadtrum/UNISOC e troque de porta/cabo USB. No Gerenciador de Dispositivos, o aparelho não pode ficar com triângulo amarelo.
 
-Baixe estes três arquivos da aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (versão `v2026.12.30-k7.4-v138`) e coloque todos em uma pasta simples, por exemplo `C:\ai35g`:
+Baixe estes três arquivos da aba [Releases](https://github.com/vituxdxd/ai35g-linux/releases/latest) (versão `v2027.01.02-k7.4-v138`) e coloque todos em uma pasta simples, por exemplo `C:\ai35g`:
 
 - `asteroid-boot.img.zst`
 - `asteroidos.ext4.zst`
